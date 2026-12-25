@@ -176,3 +176,20 @@ test "a query put together while running" {
     assert is(found(.None, [], "name", .Asc), "$PERSON WHERE 1 = 0 ORDER BY 2 ASC LIMIT $$1")?
     assert is(Person.all().where({ p => vein.all_of([]) }).only { move p => p.id }, "SELECT t0.\"id\" FROM \"person\" AS t0 WHERE 1 = 1")?
 }
+
+test "a column that may be missing is compared like any other" {
+    assert where_text({ p => p.nick.eq("x") })? == "t0.\"nick\" = ?"
+    assert where_text({ p => p.nick.ne(p.name) })? == "t0.\"nick\" <> t0.\"name\""
+    assert where_text({ p => p.name.lt(p.nick) })? == "t0.\"name\" < t0.\"nick\""
+    assert where_text({ p => p.nick.ge(p.nick) })? == "t0.\"nick\" >= t0.\"nick\""
+    assert where_text({ p => p.nick.like("a%") })? == "t0.\"nick\" LIKE ?"
+}
+
+test "is takes exactly the value of a column" {
+    assert where_text({ p => p.age.is(18) })? == "t0.\"age\" = ?"
+    assert where_text({ p => p.age.is_not(18) })? == "t0.\"age\" <> ?"
+    assert where_text({ p => p.nick.is(.Some("x")) })? == "t0.\"nick\" = ?"
+    assert where_text({ p => p.nick.is(.None) })? == "t0.\"nick\" IS NULL"
+    assert where_text({ p => p.nick.is_not(.None) })? == "t0.\"nick\" IS NOT NULL"
+    assert where_text({ p => p.nick.is_not(.Some("x")).and(p.age.is(1)) })? == "(t0.\"nick\" IS NULL OR t0.\"nick\" <> ?) AND t0.\"age\" = ?"
+}

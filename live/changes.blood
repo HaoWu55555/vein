@@ -47,7 +47,7 @@ pub fn changes() needs { sql.Db } fails { sql.Error } {
     let names = low.all()?.map { i => "${i.name} ${i.note ?? "-"} ${i.price}" }
     names.sort()
     assert names == ["O'Ink \"x\" ? low 0.2", "hat low 5.0"]
-    assert Item.all().where({ i => i.note.known().eq("low") }).update({ i => [i.note.set(vein.null<str>())] }).run()? == 2
+    assert Item.all().where({ i => i.note.eq("low") }).update({ i => [i.note.to(.None)] }).run()? == 2
     assert Item.all().where({ i => i.note.is_not_null() }).count().one()? == 0
 
     // One bad statement undoes the whole batch.

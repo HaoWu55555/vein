@@ -31,6 +31,9 @@ pub struct Assign {
 /// Gives a column a value: `p.age.set(p.age.plus(1))`.
 pub fn Expr.set<T, V: Operand<T>>(column: Expr<T>, v: V) -> Assign { Assign { column: column.pieces.clone(), value: v.expr().pieces.clone() } }
 
+/// Gives the column this value: `t.state.to(.Done)`, `p.nick.to(.None)`. For a value that is computed or a parameter, see `set`.
+pub fn Expr.to<T: Cell>(column: Expr<T>, x: T) -> Assign { Assign { column: column.pieces.clone(), value: value(x).pieces.clone() } }
+
 /// An update or a delete of rows in the table whose columns are `S`.
 pub struct Change<S> {
     priv table: str

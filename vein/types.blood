@@ -14,7 +14,7 @@
 namespace vein
 
 /// An enum as its label. The derive takes the names of the variants in snake case (`InStock` is `in_stock`), or what
-/// `@vein.Enum(label: "...")` on a variant says. Compare a column with `p.kind.eq(vein.value(Kind.Dog))`.
+/// `@vein.Enum(label: "...")` on a variant says. Compare a column with `p.kind.is(.Dog)`.
 @deriver(
     vein.derive_enum,
     attrs: vein.EnumAttrs,
@@ -327,7 +327,9 @@ priv fn val_text<T: Cell>(x: T) -> str fails { sql.Error } {
     }
 }
 impl Plain for Uuid {}
+impl Holds<Uuid> for Uuid {}
 impl Operand<Uuid> for Uuid { fn expr(x: Uuid) -> Expr<Uuid> { value(x) } }
+impl Side<Uuid> for Uuid { fn side(x: Uuid) -> Expr<Uuid> { value(x) } }
 impl Hole for Uuid { fn put(x: Uuid, mut b: RawBuilder) { b.expr(value(x)) } }
 impl Row for Uuid { fn decode(r: sql.Record) -> Uuid fails { sql.Error } { vein.internal.cell<Uuid>(r, 0)? } }
 impl Element for Uuid {
@@ -335,7 +337,9 @@ impl Element for Uuid {
     fn read(s: Option<str>) -> Uuid fails { sql.Error } { Cell.from_val(sql.Val.Text(there(s)?))? }
 }
 impl Plain for std.time.Date {}
+impl Holds<std.time.Date> for std.time.Date {}
 impl Operand<std.time.Date> for std.time.Date { fn expr(x: std.time.Date) -> Expr<std.time.Date> { value(x) } }
+impl Side<std.time.Date> for std.time.Date { fn side(x: std.time.Date) -> Expr<std.time.Date> { value(x) } }
 impl Hole for std.time.Date { fn put(x: std.time.Date, mut b: RawBuilder) { b.expr(value(x)) } }
 impl Row for std.time.Date { fn decode(r: sql.Record) -> std.time.Date fails { sql.Error } { vein.internal.cell<std.time.Date>(r, 0)? } }
 impl Element for std.time.Date {
@@ -343,7 +347,9 @@ impl Element for std.time.Date {
     fn read(s: Option<str>) -> std.time.Date fails { sql.Error } { Cell.from_val(sql.Val.Text(there(s)?))? }
 }
 impl Plain for std.time.TimeOfDay {}
+impl Holds<std.time.TimeOfDay> for std.time.TimeOfDay {}
 impl Operand<std.time.TimeOfDay> for std.time.TimeOfDay { fn expr(x: std.time.TimeOfDay) -> Expr<std.time.TimeOfDay> { value(x) } }
+impl Side<std.time.TimeOfDay> for std.time.TimeOfDay { fn side(x: std.time.TimeOfDay) -> Expr<std.time.TimeOfDay> { value(x) } }
 impl Hole for std.time.TimeOfDay { fn put(x: std.time.TimeOfDay, mut b: RawBuilder) { b.expr(value(x)) } }
 impl Row for std.time.TimeOfDay { fn decode(r: sql.Record) -> std.time.TimeOfDay fails { sql.Error } { vein.internal.cell<std.time.TimeOfDay>(r, 0)? } }
 impl Element for std.time.TimeOfDay {
@@ -351,7 +357,9 @@ impl Element for std.time.TimeOfDay {
     fn read(s: Option<str>) -> std.time.TimeOfDay fails { sql.Error } { Cell.from_val(sql.Val.Text(there(s)?))? }
 }
 impl Plain for std.time.DateTime {}
+impl Holds<std.time.DateTime> for std.time.DateTime {}
 impl Operand<std.time.DateTime> for std.time.DateTime { fn expr(x: std.time.DateTime) -> Expr<std.time.DateTime> { value(x) } }
+impl Side<std.time.DateTime> for std.time.DateTime { fn side(x: std.time.DateTime) -> Expr<std.time.DateTime> { value(x) } }
 impl Hole for std.time.DateTime { fn put(x: std.time.DateTime, mut b: RawBuilder) { b.expr(value(x)) } }
 impl Row for std.time.DateTime { fn decode(r: sql.Record) -> std.time.DateTime fails { sql.Error } { vein.internal.cell<std.time.DateTime>(r, 0)? } }
 impl Element for std.time.DateTime {
@@ -359,7 +367,9 @@ impl Element for std.time.DateTime {
     fn read(s: Option<str>) -> std.time.DateTime fails { sql.Error } { Cell.from_val(sql.Val.Text(there(s)?))? }
 }
 impl Plain for std.time.Timestamp {}
+impl Holds<std.time.Timestamp> for std.time.Timestamp {}
 impl Operand<std.time.Timestamp> for std.time.Timestamp { fn expr(x: std.time.Timestamp) -> Expr<std.time.Timestamp> { value(x) } }
+impl Side<std.time.Timestamp> for std.time.Timestamp { fn side(x: std.time.Timestamp) -> Expr<std.time.Timestamp> { value(x) } }
 impl Hole for std.time.Timestamp { fn put(x: std.time.Timestamp, mut b: RawBuilder) { b.expr(value(x)) } }
 impl Row for std.time.Timestamp { fn decode(r: sql.Record) -> std.time.Timestamp fails { sql.Error } { vein.internal.cell<std.time.Timestamp>(r, 0)? } }
 impl Element for std.time.Timestamp {

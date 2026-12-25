@@ -62,7 +62,7 @@ fn cond(mut d: Dice, deep: u64) -> Cond {
     }
 }
 
-fn compared(op: u64, a: vein.Expr<i64>, b: vein.Expr<i64>) -> vein.Expr<bool> {
+fn compared<A: vein.Holds<i64>, B: vein.Holds<i64>>(op: u64, a: vein.Expr<A>, b: vein.Expr<B>) -> vein.Expr<bool> {
     match op {
         0 => a.eq(b)
         1 => a.ne(b)
@@ -76,8 +76,8 @@ fn compared(op: u64, a: vein.Expr<i64>, b: vein.Expr<i64>) -> vein.Expr<bool> {
 fn Cond.sql(c: Cond, a: vein.Expr<i64>, b: vein.Expr<Option<i64>>) -> vein.Expr<bool> {
     match c {
         .A { op, n } => compared(op, a, vein.value(n))
-        .B { op, n } => compared(op, b.known(), vein.value(n))
-        .AB { op } => compared(op, a, b.known())
+        .B { op, n } => compared(op, b, vein.value(n))
+        .AB { op } => compared(op, a, b)
         .Missing => b.is_null()
         .There => b.is_not_null()
         .OneOf(xs) => a.in_list(xs)

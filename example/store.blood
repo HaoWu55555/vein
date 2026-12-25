@@ -74,9 +74,9 @@ pub fn add(title: str, owner: Option<str>, due: Option<std.time.Date>, tags: Vec
 /// This one is put together while the program runs, from what is asked for.
 fn lines(f: Filter) -> vein.Query<Line> {
     Task.all()
-        .left_join(Person.all()) { t, p => p.id.eq(t.owner_id.known()) }
-        .where_some(f.owner) { x, name => x.1.get({ move p => p.name }).known().eq(name) }
-        .where_some(f.state) { x, state => x.0.state.eq(vein.value(state)) }
+        .left_join(Person.all()) { t, p => p.id.eq(t.owner_id) }
+        .where_some(f.owner) { x, name => x.1.get({ move p => p.name }).eq(name) }
+        .where_some(f.state) { x, state => x.0.state.is(state) }
         .where_some(f.tag) { x, tag => vein.pg.has(x.0.tags, tag) }
         .sort({ x => [x.0.id.asc()] })
         .map({ x => Line.of(x.0.id, x.0.title, x.0.state, x.1.get { move p => p.name }, x.0.due, x.0.tags) })
@@ -97,9 +97,9 @@ fn move_task(m: Move.Slots) -> vein.Query<vein.Done> {
 }
 
 fn loads() -> vein.Query<Load> {
-    let left = Task.all().where { t => t.state.ne(vein.value(State.Done)) }
+    let left = Task.all().where { t => t.state.is_not(.Done) }
     Person.all()
-        .left_join(left) { p, t => t.owner_id.known().eq(p.id) }
+        .left_join(left) { p, t => t.owner_id.eq(p.id) }
         .group({ move x => x.0.name })
         .sort({ name, g => [g.count_of({ move x => x.1.get { move t => t.id } }).desc(), name.asc()] })
         .map { name, g => Load.of(name, g.count_of { move x => x.1.get { move t => t.id } }, g.min { move x => x.1.flat { move t => t.due } }) }

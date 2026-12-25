@@ -76,16 +76,22 @@ pub fn types() needs { sql.Db } fails { sql.Error } {
     assert by_time.all()?.map { u => u.low } == [3, 2, 4, 1]
 
     for v in some {
-        let same = Visit.all().where { x => x.id.eq(v.id).and(x.at.eq(v.at)).and(x.local.eq(v.local)).and(x.day.eq(v.day)).and(x.clock.eq(v.clock)).and(x.mood.eq(vein.value(v.mood))) }
+        let same = Visit.all().where { x => x.id.eq(v.id).and(x.at.eq(v.at)).and(x.local.eq(v.local)).and(x.day.eq(v.day)).and(x.clock.eq(v.clock)).and(x.mood.is(v.mood)) }
         assert same.count().one()? == 1
     }
-    assert Visit.all().where({ v => v.mood.in_list([Mood.Fine, Mood.VerySad]).and(v.was.known().eq(vein.value(Mood.Fine))) }).count().one()? == 2
+    assert Visit.all().where({ v => v.mood.in_list([Mood.Fine, Mood.VerySad]).and(v.was.is(.Some(.Fine))) }).count().one()? == 2
     assert Visit.all().where({ v => v.at.lt(some[1].at) }).count().one()? == 2
-    assert Visit.all().where({ v => v.address.text_at("city").known().eq("Köln \"3\" '\\") }).only({ move v => v.id }).one()?.low == 3
+    assert Visit.all().where({ v => v.address.text_at("city").eq("Köln \"3\" '\\") }).only({ move v => v.id }).one()?.low == 3
     let moods = Visit.all().group({ move v => v.mood }).having({ _, g => g.count().gt(1i64) }).map { k, g => PerMood.of(k, g.count(), g.max { move v => v.at }) }
     assert moods.one()? == PerMood { mood: .Happy, n: 2, last: some[2].at }
-    assert Visit.all().where({ v => v.id.eq(vein.Uuid { high: 7, low: 1 }) }).update({ v => [v.mood.set(vein.value(Mood.Fine)), v.was.set(Option.Some(Mood.VerySad)), v.day.set(some[1].day)] }).run()? == 1
-    assert Visit.all().where({ v => v.was.known().eq(vein.value(Mood.VerySad)) }).only({ move v => v.day }).one()? == some[1].day
+    assert Visit.all().where({ v => v.id.eq(vein.Uuid { high: 7, low: 1 }) }).update({ v => [v.mood.to(.Fine), v.was.to(.Some(.VerySad)), v.day.set(some[1].day)] }).run()? == 1
+    assert Visit.all().where({ v => v.was.is(.Some(.VerySad)) }).only({ move v => v.day }).one()? == some[1].day
+    // Of the four, one was very sad, two were fine, and of one it is not known.
+    assert Visit.all().where({ v => v.was.is(.None) }).count().one()? == 1
+    assert Visit.all().where({ v => v.was.is_not(.None) }).count().one()? == 3
+    assert Visit.all().where({ v => v.was.is_not(.Some(.VerySad)) }).count().one()? == 3
+    assert Visit.all().where({ v => v.mood.is_not(.Fine) }).count().one()? == 2
+    assert Visit.all().where({ v => v.mood.same_as(v.mood) }).count().one()? == 4
 
     let bill = Bill {
         id: 1, total: vein.pg.Decimal.of(123_456_789_012_345_678, 2), tip: .None, words: vein.pg.array(["a,b", "\"q\"", "", "NULL", "\\"]), numbers: vein.pg.array([3i32, -1])

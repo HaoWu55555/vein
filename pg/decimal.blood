@@ -66,8 +66,10 @@ impl vein.Cell for Decimal {
     }
 }
 impl vein.Plain for Decimal {}
+impl vein.Holds<Decimal> for Decimal {}
 impl vein.Number for Decimal {}
 impl vein.Operand<Decimal> for Decimal { fn expr(x: Decimal) -> vein.Expr<Decimal> { vein.value(x) } }
+impl vein.Side<Decimal> for Decimal { fn side(x: Decimal) -> vein.Expr<Decimal> { vein.value(x) } }
 impl vein.Hole for Decimal { fn put(x: Decimal, mut b: vein.RawBuilder) { b.expr(vein.value(x)) } }
 impl vein.Row for Decimal { fn decode(r: sql.Record) -> Decimal fails { sql.Error } { vein.internal.cell<Decimal>(r, 0)? } }
 impl vein.Element for Decimal {

@@ -11,15 +11,29 @@ pub struct Expr<T> {
     priv hold: Hold
 }
 
-/// A type whose values can be compared in SQL. `Option` is not one: a comparison with NULL is neither true nor false.
+/// A type whose values can be compared in SQL, and that is not an `Option`.
 pub trait Plain {
     fn plain() -> bool { true }
 }
 
-/// What can stand on the right of a comparison with a `T`: a `T`, or an expression of one.
+/// What `eq` and the like compare in a column of this type: the type itself, or for an `Option` what is in it.
+pub trait Holds<B> {
+    fn holds() -> bool { true }
+}
+
+impl<T> Holds<T> for Option<T> {}
+
+/// What can stand where a `T` is wanted, to compute with or to `set`: a `T`, or an expression of one.
 pub trait Operand<T> {
     fn expr(x: Self) -> Expr<T>
 }
+
+/// What a `B` can be compared with: a `B`, or an expression of one, which may be missing.
+pub trait Side<B> {
+    fn side(x: Self) -> Expr<B>
+}
+
+impl<B, T: Holds<B>> Side<B> for Expr<T> { fn side(x: Expr<T>) -> Expr<B> { Expr<B> { pieces: x.pieces.clone(), hold: x.hold } } }
 
 impl<T> Operand<T> for Expr<T> { fn expr(x: Expr<T>) -> Expr<T> { x.clone() } }
 
@@ -37,32 +51,58 @@ pub fn value<T: Cell>(x: T) -> Expr<T> {
 }
 
 impl Plain for bool {}
+impl Holds<bool> for bool {}
 impl Plain for i8 {}
+impl Holds<i8> for i8 {}
 impl Plain for i16 {}
+impl Holds<i16> for i16 {}
 impl Plain for i32 {}
+impl Holds<i32> for i32 {}
 impl Plain for i64 {}
+impl Holds<i64> for i64 {}
 impl Plain for u8 {}
+impl Holds<u8> for u8 {}
 impl Plain for u16 {}
+impl Holds<u16> for u16 {}
 impl Plain for u32 {}
+impl Holds<u32> for u32 {}
 impl Plain for u64 {}
+impl Holds<u64> for u64 {}
 impl Plain for f32 {}
+impl Holds<f32> for f32 {}
 impl Plain for f64 {}
+impl Holds<f64> for f64 {}
 impl Plain for str {}
+impl Holds<str> for str {}
 impl Plain for Vec<u8> {}
+impl Holds<Vec<u8>> for Vec<u8> {}
 
 impl Operand<bool> for bool { fn expr(x: bool) -> Expr<bool> { value(x) } }
+impl Side<bool> for bool { fn side(x: bool) -> Expr<bool> { value(x) } }
 impl Operand<i8> for i8 { fn expr(x: i8) -> Expr<i8> { value(x) } }
+impl Side<i8> for i8 { fn side(x: i8) -> Expr<i8> { value(x) } }
 impl Operand<i16> for i16 { fn expr(x: i16) -> Expr<i16> { value(x) } }
+impl Side<i16> for i16 { fn side(x: i16) -> Expr<i16> { value(x) } }
 impl Operand<i32> for i32 { fn expr(x: i32) -> Expr<i32> { value(x) } }
+impl Side<i32> for i32 { fn side(x: i32) -> Expr<i32> { value(x) } }
 impl Operand<i64> for i64 { fn expr(x: i64) -> Expr<i64> { value(x) } }
+impl Side<i64> for i64 { fn side(x: i64) -> Expr<i64> { value(x) } }
 impl Operand<u8> for u8 { fn expr(x: u8) -> Expr<u8> { value(x) } }
+impl Side<u8> for u8 { fn side(x: u8) -> Expr<u8> { value(x) } }
 impl Operand<u16> for u16 { fn expr(x: u16) -> Expr<u16> { value(x) } }
+impl Side<u16> for u16 { fn side(x: u16) -> Expr<u16> { value(x) } }
 impl Operand<u32> for u32 { fn expr(x: u32) -> Expr<u32> { value(x) } }
+impl Side<u32> for u32 { fn side(x: u32) -> Expr<u32> { value(x) } }
 impl Operand<u64> for u64 { fn expr(x: u64) -> Expr<u64> { value(x) } }
+impl Side<u64> for u64 { fn side(x: u64) -> Expr<u64> { value(x) } }
 impl Operand<f32> for f32 { fn expr(x: f32) -> Expr<f32> { value(x) } }
+impl Side<f32> for f32 { fn side(x: f32) -> Expr<f32> { value(x) } }
 impl Operand<f64> for f64 { fn expr(x: f64) -> Expr<f64> { value(x) } }
+impl Side<f64> for f64 { fn side(x: f64) -> Expr<f64> { value(x) } }
 impl Operand<str> for str { fn expr(x: str) -> Expr<str> { value(x) } }
+impl Side<str> for str { fn side(x: str) -> Expr<str> { value(x) } }
 impl Operand<Vec<u8>> for Vec<u8> { fn expr(x: Vec<u8>) -> Expr<Vec<u8>> { value(x) } }
+impl Side<Vec<u8>> for Vec<u8> { fn side(x: Vec<u8>) -> Expr<Vec<u8>> { value(x) } }
 
 /// Adds `e`, in parentheses when it holds looser than `most`.
 priv fn add_held<T>(mut to: Vec<Piece>, e: Expr<T>, most: Hold) {
@@ -87,12 +127,35 @@ priv fn postfix<A>(a: Expr<A>, op: str) -> Expr<bool> {
     Expr<bool> { pieces, hold: .Compare }
 }
 
-pub fn Expr.eq<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " = ", b.expr(), .Atom, .Compare) }
-pub fn Expr.ne<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " <> ", b.expr(), .Atom, .Compare) }
-pub fn Expr.lt<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " < ", b.expr(), .Atom, .Compare) }
-pub fn Expr.le<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " <= ", b.expr(), .Atom, .Compare) }
-pub fn Expr.gt<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " > ", b.expr(), .Atom, .Compare) }
-pub fn Expr.ge<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " >= ", b.expr(), .Atom, .Compare) }
+/// Whether both are equal. A comparison with a missing value never holds, and neither does its opposite: not `eq`, not `ne`,
+/// not `eq(..).not()`. Ask for missing values with `is_null`.
+pub fn Expr.eq<B, T: Holds<B>, V: Side<B>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " = ", b.side(), .Atom, .Compare) }
+/// Whether they differ. Not where one of them is missing.
+pub fn Expr.ne<B, T: Holds<B>, V: Side<B>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " <> ", b.side(), .Atom, .Compare) }
+pub fn Expr.lt<B, T: Holds<B>, V: Side<B>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " < ", b.side(), .Atom, .Compare) }
+pub fn Expr.le<B, T: Holds<B>, V: Side<B>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " <= ", b.side(), .Atom, .Compare) }
+pub fn Expr.gt<B, T: Holds<B>, V: Side<B>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " > ", b.side(), .Atom, .Compare) }
+pub fn Expr.ge<B, T: Holds<B>, V: Side<B>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " >= ", b.side(), .Atom, .Compare) }
+
+/// Whether the column has exactly this value: `t.state.is(.Done)`, `p.age.is(18)`. For one that may be missing,
+/// `p.nick.is(.Some("Al"))` or `p.nick.is(.None)`. The value cannot be another column or a parameter: see `eq` and `same_as`.
+pub fn Expr.is<T: Cell>(a: Expr<T>, x: T) -> Expr<bool> {
+    let v = value(x)
+    if is_missing(v) { postfix(a, " IS NULL") } else { infix(a, " = ", v, .Atom, .Compare) }
+}
+
+/// Whether the column has any other value than this. Missing is another value too.
+pub fn Expr.is_not<T: Cell>(a: Expr<T>, x: T) -> Expr<bool> {
+    let v = value(x)
+    if is_missing(v) { return postfix(a, " IS NOT NULL") }
+    let other = infix(a, " <> ", v, .Atom, .Compare)
+    if T.can_miss() { postfix(a, " IS NULL").or(other) } else { other }
+}
+
+/// Whether two expressions of the same type are equal, also of an enum, which `eq` does not take. Not where one is missing.
+pub fn Expr.same_as<T>(a: Expr<T>, b: Expr<T>) -> Expr<bool> { infix(a, " = ", b, .Atom, .Compare) }
+
+priv fn is_missing<T>(e: Expr<T>) -> bool { e.pieces[0] is .Val(.Null) }
 
 /// Both conditions.
 pub fn Expr.and(a: Expr<bool>, b: Expr<bool>) -> Expr<bool> { infix(a, " AND ", b, .And, .And) }
@@ -114,8 +177,8 @@ pub fn Expr.is_null<T>(a: Expr<Option<T>>) -> Expr<bool> { postfix(a, " IS NULL"
 /// Whether a column that may be missing is there.
 pub fn Expr.is_not_null<T>(a: Expr<Option<T>>) -> Expr<bool> { postfix(a, " IS NOT NULL") }
 
-/// A column that may be missing, taken as one that is there. Where it is missing, a comparison with it does not hold, and
-/// neither does the opposite. Do not return it as part of a result: a missing value then fails with `Decode`.
+/// A column that may be missing, taken as one that is there, for `in_list`, `in_query` and to compute with
+/// it. Comparisons do not need this. Do not return it as part of a result: a missing value then fails with `Decode`.
 pub fn Expr.known<T>(a: Expr<Option<T>>) -> Expr<T> { Expr<T> { pieces: a.pieces.clone(), hold: a.hold } }
 
 /// The same value, for a place that also takes a missing one.
@@ -175,7 +238,7 @@ pub fn Expr.in_query<T: Plain>(a: Expr<T>, q: Query<T>) -> Expr<bool> {
 
 /// Whether the text is like `pattern`: `%` stands for any text and `_` for one character. SQLite takes `a` and `A` for the
 /// same here, PostgreSQL does not.
-pub fn Expr.like<V: Operand<str>>(a: Expr<str>, pattern: V) -> Expr<bool> { infix(a, " LIKE ", pattern.expr(), .Atom, .Compare) }
+pub fn Expr.like<T: Holds<str>, V: Side<str>>(a: Expr<T>, pattern: V) -> Expr<bool> { infix(a, " LIKE ", pattern.side(), .Atom, .Compare) }
 
 /// Numbers that can be computed with.
 pub trait Number {

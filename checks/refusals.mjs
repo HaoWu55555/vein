@@ -4,10 +4,12 @@ import { project, tables } from './project.mjs'
 const f = (name, body) => `pub fn ${name}() -> vein.Select<Person.Cols> { Person.all().where { p => ${body} } }`
 const cases = [
   ['a column that is not there', f('a', 'p.agee.ge(18i64)'), /did you mean `age`/],
-  ['a number for a text', f('b', 'p.name.eq(1i64)'), /expected `str`, found `i64`/],
-  ['a column of another type', f('c', 'p.name.eq(p.age)'), /Operand|type_mismatch/],
-  ['comparing a column that may be missing', f('d', 'p.nick.eq("x")'), /trait_impl/],
-  ['comparing two columns that may be missing', f('e', 'p.nick.eq(p.nick)'), /trait_impl/],
+  ['a number for a text', f('b', 'p.name.eq(1i64)'), /type_argument/],
+  ['a column of another type', f('c', 'p.name.eq(p.age)'), /type_argument/],
+  ['a column that may be missing and a value of another type', f('d', 'p.nick.eq(1i64)'), /type_argument/],
+  ['a column that may be missing and a column of another type', f('e', 'p.nick.eq(p.age)'), /type_argument/],
+  ['a value that may be missing in eq', f('ea', 'p.nick.eq(Option.Some("x"))'), /type_mismatch|trait_impl/],
+  ['no value for a column that is always there', f('eb', 'p.age.is(.None)'), /type_mismatch|unsupported_type|variant/],
   ['a condition that is not one', f('g', 'p.age'), /type_mismatch/],
   ['is_null of a column that is always there', f('h', 'p.age.is_null()'), /type_mismatch|dot_call/],
   ['a result with its fields of the wrong type', 'pub fn i() -> vein.Query<Owned> { Person.all().map { p => Owned.of(p.name, p.age) } }', /type_mismatch/],
@@ -21,7 +23,7 @@ const cases = [
   ['an update of a join', 'pub fn q() -> vein.Query<vein.Done> { Person.all().join(Pet.all()) { p, t => t.owner_id.eq(p.id) }.update({ x => [x.0.age.set(1i64)] }).done() }', /trait_impl/],
   ['a delete of a join', 'pub fn r() -> vein.Query<vein.Done> { Person.all().join(Pet.all()) { p, t => t.owner_id.eq(p.id) }.delete().done() }', /trait_impl/],
   ['a new value of another type', 'pub fn s() -> vein.Query<vein.Done> { Person.all().update({ p => [p.age.set("x")] }).done() }', /type_mismatch|trait_impl/],
-  ['no value for a column that needs one', 'pub fn t() -> vein.Query<vein.Done> { Person.all().update({ p => [p.age.set(vein.null<i64>())] }).done() }', /type_mismatch/],
+  ['no value for a column that needs one', 'pub fn t() -> vein.Query<vein.Done> { Person.all().update({ p => [p.age.to(.None)] }).done() }', /type_mismatch/],
   ['a new row without one of its columns', 'pub fn u() -> vein.Query<vein.Done> { Pet.insert(Pet.New { id: 1, name: "x" }).done() }', /owner_id/],
   ['a new row with a column that the database fills in', 'pub fn v() -> vein.Query<vein.Done> { Note.insert(Note.New { id: 1, text: "x" }).done() }', /id/],
   ['the sum of a text', 'pub fn w() -> vein.Query<Option<i64>> { Person.all().total({ t => vein.one(t.sum { move p => p.name }) }) }', /trait_impl/],
@@ -29,11 +31,13 @@ const cases = [
   ['a list for another type', f('y', 'p.age.in_list(["x"])'), /type_mismatch/],
   ['a subquery of another type', f('z', 'p.age.in_query(Pet.all().only { move t => t.name })'), /type_mismatch/],
   ['a combination of different rows', 'pub fn aa() -> vein.Query<Person> { Person.all().map({ p => p.row() }).union(Pet.all().map { t => t.row() }) }', /type_mismatch/],
-  ['a value of another enum', 'pub fn bb() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.mood.eq(vein.value(Size.Big)) } }', /type_mismatch|trait_impl/],
-  ['a text for an enum', 'pub fn cc() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.mood.eq("happy") } }', /type_mismatch|trait_impl/],
+  ['a number for a text in is', f('ec', 'p.name.is(1i64)'), /expected `str`, found `i64`/],
+  ['an enum in eq', 'pub fn ed() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.mood.eq(Mood.Happy) } }', /type_argument/],
+  ['a value of another enum', 'pub fn bb() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.mood.is(Size.Big) } }', /type_mismatch/],
+  ['a text for an enum', 'pub fn cc() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.mood.is("happy") } }', /type_mismatch/],
   ['an array of another type', 'pub fn ee() -> vein.Select<Thing.Cols> { Thing.all().where { t => vein.pg.has(t.tags, 1i64) } }', /type_mismatch|trait_impl/],
   ['a condition on an array for a column that is none', 'pub fn ff() -> vein.Select<Thing.Cols> { Thing.all().where { t => vein.pg.has(t.id, 1i64) } }', /type_mismatch|trait_impl/],
-  ['a float for an exact number', 'pub fn dd() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.price.eq(1.5f64) } }', /type_mismatch|trait_impl/],
+  ['a float for an exact number', 'pub fn dd() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.price.eq(1.5f64) } }', /type_argument/],
 ]
 // These stop an earlier stage, so each needs a check of its own.
 const alone = [

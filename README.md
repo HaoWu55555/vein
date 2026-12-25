@@ -64,8 +64,8 @@ PostgreSQL. [example/](example) is a whole app: a list of tasks in blood-pg.
 The functions work like those of a list, each on what the one before leaves: a `where` after a `limit` chooses among the rows within
 the limit. `all()`, `one()` and `opt()` run a query, and `text(dialect)` shows its SQL.
 
-Conditions: `eq ne lt le gt ge like`, `and or not`, `vein.all_of` and `vein.any_of` for lists of them, `is_null`, `is_not_null`,
-`plus minus times`, `or_else`.
+Conditions: `is` and `is_not` a value, `p.state.is(.Done)`; `eq ne lt le gt ge like` with a value, a column or a parameter; `and or not`,
+`vein.all_of` and `vein.any_of` for lists of them; `is_null`, `is_not_null`. To compute: `plus minus times`, `or_else`.
 
 ## Writing
 
@@ -76,6 +76,8 @@ Pet.insert(pet).or_update({ move p => p.id }) { old, new => [old.name.set(new.na
 Person.all().where({ p => p.age.lt(0i64) }).delete().run()?
 RAISE.run_each(list_of_parameters)?
 ```
+
+In an `update`, `to` gives a column a value, `t.state.to(.Done)` or `p.nick.to(.None)`, and `set` also takes what is computed.
 
 `T.New` is a row without the columns marked `auto`, which the database fills in, and `x.as_new()` makes one of a `T`. `run` gives how
 many rows changed; `returning` gives them. `insert_all` splits what is too much for one statement. It, `run_each` and `vein.Batch` do
@@ -117,12 +119,14 @@ query does reach SQLite, it fails with `Usage`.
 ## Good to know
 
 - Values never become part of the SQL text: they are always bound parameters.
-- A number written in a condition needs its type, `18i64`: the right side can be a value or a column, so Blood cannot guess it.
+- `p.age.is(18)`, but `p.age.ge(18i64)`: the right side of `eq`, `ge` and the like can also be a column, so Blood cannot guess the
+  type of a number there.
 - Functions that return one column take the columns with `move`: `only { move p => p.id }`. The compiler says so if you forget.
-- A column that may be missing has no `eq`, because a comparison with NULL is neither true nor false: the compiler says "no impl of
-  the required trait for this type". `p.nick.known().eq("x")` compares it, and does not hold where it is missing.
+- A comparison with a missing value never holds: where `nick` is missing, neither `p.nick.eq("x")` nor `p.nick.ne("x")` does, and
+  not `p.nick.eq("x").not()` either. `p.nick.is(.None)` finds those rows, and `p.nick.is_not(.Some("x"))` includes them.
 - After a left join the right side is `x.1.get { move t => t.name }`, or `flat` for a column that may be missing anyway.
-- An enum in a condition is `vein.value(State.Done)`. An array written there needs its type: `vein.pg.Array<str> { items: ["a"] }`.
+- When the compiler says of `eq` or `ge` that "this target takes 3 type arguments", the two sides have different types, or are enums.
+- An enum has no `eq`: write `t.state.is(.Done)`, and `t.state.same_as(x.state)` for a parameter or another column. An array written in a condition needs its type: `vein.pg.Array<str> { items: ["a"] }`.
 - `vein.ready` finishes a query for a `const`, and `vein.stmt` one with parameters. What is wrong with one, such as the parameters of
   another struct, then stops the build. A query that is run without them fails with `Usage`.
 - A table is named after its struct (`OrderLine` is `order_line`) unless `@vein.Table(name: "...")` says otherwise. Names are always

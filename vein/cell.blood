@@ -1,11 +1,14 @@
 /// What a column can hold.
 namespace vein
 
-/// A type of column: implement it for your own types, or derive `vein.Enum`. To compare a column with a value of such a
-/// type, write `vein.value(x)`, and add `impl vein.Plain for T {}` if equal values are equal in the database.
+/// A type of column: implement it for your own types, or derive `vein.Enum`. A column of it is compared with a value by `is`,
+/// and with another column by `same_as`. If equal values are equal in the database, add `impl vein.Plain for T {}`, which
+/// `in_list` needs, and for `eq` and the like `impl vein.Holds<T> for T {}`.
 pub trait Cell {
     fn to_val(x: Self) -> sql.Val fails { sql.Error }
     fn from_val(v: sql.Val) -> Self fails { sql.Error }
+    /// Whether a value can be missing, as only an `Option` can.
+    fn can_miss() -> bool { false }
 }
 
 impl<T: Cell> Cell for Option<T> {
@@ -15,6 +18,7 @@ impl<T: Cell> Cell for Option<T> {
             .None => .Null
         }
     }
+    fn can_miss() -> bool { true }
     fn from_val(v: sql.Val) -> Option<T> fails { sql.Error } { if v is .Null { .None } else { .Some(T.from_val(v)?) } }
 }
 impl Cell for bool {
