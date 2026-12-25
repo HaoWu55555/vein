@@ -1,0 +1,183 @@
+/// What is sent to a database, and what is not, seen from a layer that stands where the database would be. So the way to
+/// PostgreSQL is tried here too, without a server.
+namespace vein.fake_tests
+
+@derive(vein.Table, Eq, Show)
+pub struct Note { @vein.Table(auto: true) pub id: i64, pub text: str, pub stars: i64 }
+
+@derive(vein.Params, Copy)
+pub struct Rate { pub id: i64, pub stars: i64 }
+
+fn rate(s: Rate.Slots) -> vein.Query<vein.Done> { Note.all().where({ n => n.id.eq(s.id) }).update({ n => [n.stars.set(s.stars)] }).done() }
+const RATE: vein.Stmt<Rate, vein.Done> = vein.stmt(rate(Rate.slots()))
+
+/// One thing that the database was asked.
+@derive(Eq, Show)
+pub enum Seen {
+    Run { inside: bool, sql: str, params: Vec<sql.Val> }
+    Together { inside: bool, sizes: Vec<u64> }
+    Begin
+    Commit
+    Rollback
+}
+
+struct Notes { seen: Vec<Seen>, texts: Vec<str>, answer: Vec<sql.Record> }
+
+service Spy {
+    fn seen() -> Vec<Seen>
+    /// Every statement of the batches.
+    fn texts() -> Vec<str>
+    /// What each query gives from now on.
+    fn answer(rows: Vec<sql.Record>)
+}
+
+fn no_notes() -> std.sync.Mutex<Notes> { std.sync.Mutex.new(Notes { seen: [], texts: [], answer: [] }) }
+
+/// Says yes to everything, counts one changed row for each row of parameters, and refuses the text `bad`.
+layer Fake(dialect_: sql.Dialect): sql.Db, Spy {
+    let notes: std.sync.Mutex<Notes> = no_notes()
+
+    fn dialect() -> sql.Dialect { dialect_ }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        notes.with { mut n =>
+            let all: Vec<sql.Val> = []
+            for p in params { all.push(p.clone()) }
+            n.seen.push(.Run { inside: tx is .In(_), sql: s.clone(), params: all })
+            if kind is .Exec { sql.BatchOut.Exec { changes: 1 } } else { sql.BatchOut.Rows { rows: sql.Rows { columns: [], items: n.answer.clone() } } }
+        }
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        notes.with { mut n =>
+            let sizes: Vec<u64> = []
+            let outs: Vec<sql.BatchOut> = []
+            let bad = false
+            for op in ops {
+                sizes.push(op.params.len())
+                n.texts.push(op.sql.clone())
+                if op.params.contains(sql.Val.Text("bad")) { bad = true }
+                outs.push(.Exec { changes: (op.params.len() / 2).to_i64() })
+            }
+            n.seen.push(.Together { inside: tx is .In(_), sizes })
+            if bad { fail sql.Error.UniqueViolation }
+            outs
+        }
+    }
+    fn exec_script(_s: str) fails { sql.Error } {}
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
+        notes.with { mut n => n.seen.push(.Begin) }
+        7
+    }
+    fn commit(_id: u64) fails { sql.Error } { notes.with { mut n => n.seen.push(.Commit) } }
+    fn rollback(_id: u64) fails { sql.Error } { notes.with { mut n => n.seen.push(.Rollback) } }
+
+    fn seen() -> Vec<Seen> { notes.with { mut n => n.seen.clone() } }
+    fn texts() -> Vec<str> { notes.with { mut n => n.texts.clone() } }
+    fn answer(rows: Vec<sql.Record>) { notes.with { mut n => n.answer = rows.clone() } }
+}
+
+fn notes(count: u64, text: str) -> Vec<Note.New> {
+    let out: Vec<Note.New> = []
+    for i in 0..count { out.push(Note.New { text: text.clone(), stars: i.to_i64() }) }
+    out
+}
+
+test "each database gets its own SQL, with the values beside it" {
+    provide { Fake(.Postgres) } {
+        assert RATE.run(Rate { id: 4, stars: 5 })? == 1
+        assert Spy.seen() == [.Run { inside: false, sql: "UPDATE \"note\" SET \"stars\" = $$1 WHERE \"note\".\"id\" = $$2", params: [.Int(5), .Int(4)] }]
+    }
+    provide { Fake(.Sqlite) } {
+        RATE.run(Rate { id: 4, stars: 5 })?
+        assert Spy.seen() == [.Run { inside: false, sql: "UPDATE \"note\" SET \"stars\" = ? WHERE \"note\".\"id\" = ?", params: [.Int(5), .Int(4)] }]
+    }
+}
+
+test "PostgreSQL gets a batch at once, and SQLite in a transaction" {
+    let both: Vec<Rate> = [Rate { id: 1, stars: 5 }, Rate { id: 2, stars: 5 }]
+    provide { Fake(.Postgres) } {
+        assert RATE.run_each(both)? == 2
+        assert Spy.seen() == [.Together { inside: false, sizes: [2, 2] }]
+    }
+    provide { Fake(.Sqlite) } {
+        assert RATE.run_each(both)? == 2
+        assert Spy.seen() == [.Begin, .Together { inside: true, sizes: [2, 2] }, .Commit]
+    }
+    provide { Fake(.Sqlite) } {
+        let batch = vein.Batch.new()
+        batch.add(Note.insert(Note.New { text: "bad", stars: 1 }).done())
+        let failed = try batch.run()
+        assert failed is .Err(.UniqueViolation)
+        assert Spy.seen() == [.Begin, .Together { inside: true, sizes: [2] }, .Rollback]
+    }
+}
+
+test "many rows go in the largest statements that both databases take" {
+    // Two parameters for each row, and at most 32000 in one statement.
+    let cases: Vec<(u64, Vec<u64>)> = [(16001, [32000, 2]), (32000, [32000, 32000]), (32001, [32000, 32000, 2])]
+    for (count, sizes) in cases {
+        provide { Fake(.Postgres) } {
+            assert Note.insert_all(notes(count, "x")).run()? == count
+            assert Spy.seen() == [.Together { inside: false, sizes: sizes.clone() }]
+        }
+    }
+    provide { Fake(.Postgres) } {
+        Note.insert_all(notes(16000, "x")).run()?
+        let seen = Spy.seen()
+        assert seen.len() == 1 && seen[0] is .Run { params, .. } && params.len() == 32000
+    }
+    // What to do with a row that is there already is said in every one of them.
+    provide { Fake(.Postgres) } {
+        Note.insert_all(notes(16001, "x")).or_ignore().run()?
+        assert Spy.texts().len() == 2 && Spy.texts().all { s => s.ends_with(" ON CONFLICT DO NOTHING") }
+    }
+}
+
+test "what cannot be right is not sent" {
+    provide { Fake(.Sqlite) } {
+        let whole = Note.all().map { n => n.row() }
+        assert (try whole.clone().sort_by("stars; DROP TABLE note", .Asc).all()) is .Err(.Usage)
+        assert (try whole.clone().limit(1).limit(2).all()) is .Err(.Usage)
+        assert (try whole.clone().offset(1).offset(2).all()) is .Err(.Usage)
+        assert (try whole.clone().limit(1).sort_by("id", .Asc).all()) is .Err(.Usage)
+        assert (try Note.all().limit(1).delete().run()) is .Err(.Usage)
+        assert (try Note.all().sort({ n => [n.id.asc()] }).update({ n => [n.stars.to(1)] }).run()) is .Err(.Usage)
+        assert (try Note.all().update({ _ => [] }).run()) is .Err(.Usage)
+        assert (try Note.all().update({ n => [n.stars.plus(1i64).set(2i64)] }).run()) is .Err(.Usage)
+        assert (try Note.all().where({ n => n.id.is(1) }).insert_set({ n => [n.stars.to(1)] }).run()) is .Err(.Usage)
+        assert (try rate(Rate.slots()).run()) is .Err(.Usage)
+        assert (try Note.all().where({ n => n.id.eq(1i64).only_postgres() }).count().one()) is .Err(.Usage)
+        assert Note.insert_all([]).run()? == 0 && vein.Batch.new().run()?.is_empty() && RATE.run_each([])? == 0
+        assert Spy.seen().is_empty()
+    }
+}
+
+test "rows that do not fit the struct are refused" {
+    provide { Fake(.Postgres) } {
+        let q = Note.all().map { n => n.row() }
+        let good = sql.Record { vals: [.Int(1), .Text("a"), .Int(2)] }
+        Spy.answer([good.clone()])
+        assert q.one()? == Note { id: 1, text: "a", stars: 2 }
+        let wrong: Vec<Vec<sql.Val>> = [[.Int(1), .Text("a")], [], [.Null, .Text("a"), .Int(2)], [.Int(1), .Null, .Int(2)], [.Int(1), .Text("a"), .Text("b")]]
+        for vals in wrong {
+            Spy.answer([good.clone(), sql.Record { vals: vals.clone() }])
+            assert (try q.all()) is .Err(_)
+        }
+        Spy.answer([good.clone(), good.clone()])
+        assert (try q.one()) is .Err(.Decode) && (try q.opt()) is .Err(.Decode)
+        Spy.answer([])
+        assert (try q.one()) is .Err(.NotFound) && q.opt()? is .None
+    }
+}
+
+test "only the names of fields can be sorted by" {
+    verify.property(name: "sort_by", seed: 10, trials: 300) { mut t =>
+        let fields: Vec<str> = ["id", "text", "stars"]
+        let words: Vec<str> = ["id", "text", "stars", "ID", "text ", "stars DESC", "1", "id, text"]
+        let word = if t.bool() { t.utf8(20) } else { words[t.pick(words.len())].clone() }
+        provide { Fake(.Postgres) } {
+            let got = try Note.all().map({ n => n.row() }).sort_by(word, .Asc).all()
+            // A name that is refused never reaches the database.
+            if fields.contains(word) { got is .Ok(_) && Spy.seen().len() == 1 } else { got is .Err(.Usage) && Spy.seen().is_empty() }
+        }
+    }
+}

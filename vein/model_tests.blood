@@ -1,0 +1,134 @@
+/// A small table as a model: every change in every state that it can reach is made on SQLite too, and must leave the same rows.
+namespace vein.model_tests
+
+@derive(vein.Table, Copy, Eq, Show)
+pub struct Item { pub id: i64, pub stock: i64 }
+
+/// The stock of items 1 and 2, which may not be there.
+@derive(Copy, Eq, Hash, Show)
+pub struct Shelf { pub one: Option<i64>, pub two: Option<i64> }
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Insert(i64)
+    InsertBoth
+    Ignore(i64)
+    Upsert(i64)
+    Restock
+    Delete(i64)
+    DeleteEmpty
+    /// Deletes item 1 and inserts item 2 in one batch, which undoes the first when the second is refused.
+    Swap
+}
+
+/// No item has more than this.
+const FULL: i64 = 2
+
+/// With `half`, a refused batch would keep what came before: wrong, to see that this is noticed.
+@derive(Copy)
+struct Table { half: bool }
+
+fn Shelf.get(s: Shelf, id: i64) -> Option<i64> { if id == 1 { s.one } else { s.two } }
+fn Shelf.with(s: Shelf, id: i64, stock: Option<i64>) -> Shelf { if id == 1 { Shelf { one: stock, ..s } } else { Shelf { two: stock, ..s } } }
+fn more(stock: Option<i64>) -> Option<i64> { if stock is .Some(n) && n < FULL { .Some(n + 1) } else { stock } }
+fn unless_empty(stock: Option<i64>) -> Option<i64> { if stock == .Some(0) { .None } else { stock } }
+
+impl verify.Model<Shelf, Act> for Table {
+    fn init(m: Table, mut out: Vec<Shelf>) { out.push(Shelf { one: .None, two: .None }) }
+    fn actions(m: Table, s: Shelf, mut out: Vec<Act>) {
+        for id in 1i64..=2 {
+            out.push(.Insert(id))
+            out.push(.Ignore(id))
+            out.push(.Upsert(id))
+            out.push(.Delete(id))
+        }
+        out.push(.InsertBoth)
+        out.push(.Restock)
+        out.push(.DeleteEmpty)
+        out.push(.Swap)
+    }
+    fn step(m: Table, s: Shelf, a: Act) -> Option<Shelf> {
+        .Some(match a {
+            .Insert(id) | .Ignore(id) => if s.get(id) is .None { s.with(id, .Some(0)) } else { s }
+            .InsertBoth => if s.one is .None && s.two is .None { Shelf { one: .Some(0), two: .Some(0) } } else { s }
+            .Upsert(id) => s.with(id, if s.get(id) is .None { .Some(0) } else { more(s.get(id)) })
+            .Restock => Shelf { one: more(s.one), two: more(s.two) }
+            .Delete(id) => s.with(id, .None)
+            .DeleteEmpty => Shelf { one: unless_empty(s.one), two: unless_empty(s.two) }
+            .Swap => if s.two is .None { Shelf { one: .None, two: .Some(0) } } else if m.half { Shelf { one: .None, ..s } } else { s }
+        })
+    }
+}
+
+/// Makes the change `a`, which `verify` knows only as a step of the model.
+fn change(a: Act) -> u64 needs { sql.Db } fails { sql.Error } {
+    match a {
+        .Insert(id) => { Item.insert(Item.New { id, stock: 0 }).run()? }
+        .InsertBoth => { Item.insert_all([Item.New { id: 1, stock: 0 }, Item.New { id: 2, stock: 0 }]).run()? }
+        .Ignore(id) => { Item.insert(Item.New { id, stock: 0 }).or_ignore().run()? }
+        .Upsert(id) => {
+            Item.insert(Item.New { id, stock: 0 }).or_update({ move i => i.id }) { old, new =>
+                [old.stock.set(vein"min(${old.stock.plus(new.stock).plus(1i64)}, ${FULL})".typed<i64>())]
+            }.run()?
+        }
+        .Restock => { Item.all().where({ i => i.stock.lt(FULL) }).update({ i => [i.stock.set(i.stock.plus(1i64))] }).run()? }
+        .Delete(id) => { Item.all().where({ i => i.id.eq(id) }).delete().run()? }
+        .DeleteEmpty => { Item.all().where({ i => i.stock.is(0) }).delete().run()? }
+        .Swap => {
+            let batch = vein.Batch.new()
+            batch.add(Item.all().where({ i => i.id.is(1) }).delete().done())
+            batch.add(Item.insert(Item.New { id: 2, stock: 0 }).done())
+            batch.run()?.len()
+        }
+    }
+}
+
+fn put(s: Shelf) needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<Item.New> = []
+    for id in 1i64..=2 { if s.get(id) is .Some(stock) { rows.push(Item.New { id, stock }) } }
+    let _ = Item.all().delete().run()?
+    let _ = Item.insert_all(rows).run()?
+}
+
+fn look() -> Shelf needs { sql.Db } fails { sql.Error } {
+    let s = Shelf { one: .None, two: .None }
+    for i in Item.all().map({ i => i.row() }).all()? { s = s.with(i.id, .Some(i.stock)) }
+    s
+}
+
+/// Makes every change in every state that `m` can reach, and gives those after which SQLite has other rows than `m`.
+fn differences(m: Table) -> Vec<str> needs { sql.Db, std.test.Asserts } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE item(id INTEGER PRIMARY KEY, stock INTEGER NOT NULL)")?
+    let space = verify.spec<Table, Shelf, Act>(m).explore(.{ name: "table" })
+    // Each of the two items is missing or has 0, 1 or 2.
+    assert space.states_len() == 16
+    let out: Vec<str> = []
+    for n in 0..space.states_len() {
+        let .Some(before) = space.get_cloned(n) else { break }
+        let acts: Vec<Act> = []
+        m.actions(before, mut acts)
+        for a in acts {
+            put(before)?
+            // Only a key that is there already may be refused. That nothing was changed then, the rows show.
+            match (try change(a)) {
+                .Ok(_) => {}
+                .Err(e) => if !(e is .UniqueViolation) { fail e }
+            }
+            let after = look()?
+            if m.step(before, a) != .Some(after) { out.push("$a after $before: $after") }
+        }
+    }
+    out
+}
+
+test "every change in every state leaves the rows that it should" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } { assert differences(Table { half: false })? == [] }
+}
+
+test "a batch that was half done would be noticed" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let found = differences(Table { half: true })?
+        // Wherever both items are there.
+        assert found.len() == 9 && found.all { s => s.starts_with("Act.Swap") }
+    }
+}

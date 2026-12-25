@@ -152,6 +152,9 @@ inserts from a query, arrays of more than one dimension, a schema before the nam
 | `vein/text_tests.blood` | The SQL of each kind of query, letter by letter |
 | `vein/types_tests.blood`, `vein/sqlite_tests.blood` | Reading and writing values, and queries on SQLite |
 | `pg/pg_tests.blood` | The same for `vein.pg`, and that SQLite is refused |
+| `vein/laws_tests.blood`, `pg/laws_tests.blood` | What must hold for every value, tried with random ones: each comes back as it was, junk is refused, and no value changes the SQL |
+| `vein/fake_tests.blood` | What is sent to each database, and what is not, seen from a layer in its place |
+| `vein/model_tests.blood` | Every change in every state of a small table, on SQLite and in a model |
 | `live/` | Changes, types and choices on a real database, and random queries that must give the same rows as plain lists |
 | `checks/example.sh` | The example app, and all that it prints |
 | `checks/refusals.mjs` | Wrong programs, and what the compiler says about each; the example above must compile |

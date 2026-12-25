@@ -10,6 +10,10 @@ job lint blood lint $(ls vein/*.blood pg/*.blood live/*.blood example/*.blood | 
 job text blood test vein/text_tests.blood vein/derive_tests.blood
 job types blood test vein/types_tests.blood
 job pg blood test pg/pg_tests.blood
+job laws blood test vein/laws_tests.blood
+job pg_laws blood test pg/laws_tests.blood
+job fake blood test vein/fake_tests.blood
+job model blood test vein/model_tests.blood
 job sqlite blood test vein/sqlite_tests.blood
 job refusals node checks/refusals.mjs
 job live checks/live.sh 100

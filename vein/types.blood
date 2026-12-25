@@ -161,7 +161,10 @@ priv fn read_offset(s: str, at: u64) -> i64 fails { sql.Error } {
     if at >= s.len() { fail sql.Error.Decode }
     let c = s.byte(at)
     if c != '+' && c != '-' { fail sql.Error.Decode }
-    let all = two(s, at + 1)? * 3600
+    let hours = two(s, at + 1)?
+    // PostgreSQL has none of 16 hours or more, and `read_timestamp` has no room for them.
+    if hours > 15 { fail sql.Error.Decode }
+    let all = hours * 3600
     let i = at + 3
     let unit: i64 = 60
     while i < s.len() {
