@@ -1,0 +1,118 @@
+/// Groups of rows and what can be computed from them.
+namespace vein
+
+/// What rows are grouped by: an expression, or two or three of them.
+pub trait Keys {
+    fn list(k: Self) -> Vec<Raw>
+}
+
+priv fn raw_of<T>(e: Expr<T>) -> Raw { Raw { pieces: e.pieces.clone() } }
+
+impl<T> Keys for Expr<T> { fn list(k: Expr<T>) -> Vec<Raw> { [raw_of(k)] } }
+impl<A, B> Keys for (Expr<A>, Expr<B>) { fn list(k: (Expr<A>, Expr<B>)) -> Vec<Raw> { [raw_of(k.0), raw_of(k.1)] } }
+impl<A, B, C> Keys for (Expr<A>, Expr<B>, Expr<C>) { fn list(k: (Expr<A>, Expr<B>, Expr<C>)) -> Vec<Raw> { [raw_of(k.0), raw_of(k.1), raw_of(k.2)] } }
+
+/// The rows of one group, none of which can be named alone.
+@derive(Copy)
+pub struct Group<S> { priv base: u64 }
+
+/// All rows of a query together. There may be none, so all but `count` can be missing.
+@derive(Copy)
+pub struct Total<S> { priv base: u64 }
+
+/// Rows in groups with the same `K`.
+pub struct Grouped<K, S> {
+    priv q: Select<S>
+    /// The keys in both numberings.
+    priv one: K
+    priv two: K
+    priv having: Vec<Expr<bool>>
+    priv order: Vec<Order>
+}
+
+priv fn call<T, O>(before: str, e: Expr<T>, after: str) -> Expr<O> {
+    let pieces: Vec<Piece> = [.Text(before.clone())]
+    add_all(mut pieces, e.pieces)
+    text(mut pieces, after)
+    Expr<O> { pieces, hold: .Atom }
+}
+
+/// How many rows the group has.
+pub fn Group.count<S>(g: Group<S>) -> Expr<i64> { atom<i64>(.Text("COUNT(*)")) }
+/// In how many rows a column is not missing.
+pub fn Group.count_of<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<Option<T>>) -> Expr<i64> { call<Option<T>, i64>("COUNT(", f(move S.at(g.base)), ")") }
+/// How many different values there are.
+pub fn Group.count_distinct<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("COUNT(DISTINCT ", f(move S.at(g.base)), ")") }
+/// The sum of whole numbers.
+pub fn Group.sum<S: Cols, T: Whole>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("CAST(SUM(", f(move S.at(g.base)), ") AS BIGINT)") }
+/// The exact sum. A sum of whole numbers can be a `Decimal` too: `g.sum_exact { move p => p.price }`.
+pub fn Group.sum_exact<S: Cols, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<Decimal> { only_postgres(call<T, Decimal>("CAST(SUM(", f(move S.at(g.base)), ") AS NUMERIC)")) }
+/// The sum of any numbers, as a float.
+pub fn Group.sum_real<S: Cols, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<f64> { call<T, f64>("CAST(SUM(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
+/// The mean.
+pub fn Group.avg<S: Cols, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<f64> { call<T, f64>("CAST(AVG(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
+/// The smallest value. Of a column that may be missing, the smallest that is not.
+pub fn Group.min<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { call<T, T>("MIN(", f(move S.at(g.base)), ")") }
+/// The largest value. Of a column that may be missing, the largest that is not.
+pub fn Group.max<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { call<T, T>("MAX(", f(move S.at(g.base)), ")") }
+
+/// How many rows there are.
+pub fn Total.count<S>(g: Total<S>) -> Expr<i64> { atom<i64>(.Text("COUNT(*)")) }
+/// How many different values there are.
+pub fn Total.count_distinct<S: Cols, T>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("COUNT(DISTINCT ", f(move S.at(g.base)), ")") }
+/// The sum of whole numbers.
+pub fn Total.sum<S: Cols, T: Whole>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<i64>> { call<T, Option<i64>>("CAST(SUM(", f(move S.at(g.base)), ") AS BIGINT)") }
+/// The exact sum.
+pub fn Total.sum_exact<S: Cols, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<Decimal>> { only_postgres(call<T, Option<Decimal>>("CAST(SUM(", f(move S.at(g.base)), ") AS NUMERIC)")) }
+/// The sum of any numbers, as a float.
+pub fn Total.sum_real<S: Cols, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<f64>> { call<T, Option<f64>>("CAST(SUM(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
+/// The mean.
+pub fn Total.avg<S: Cols, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<f64>> { call<T, Option<f64>>("CAST(AVG(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
+/// The smallest value.
+pub fn Total.min<S: Cols, T: Plain>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { call<T, Option<T>>("MIN(", f(move S.at(g.base)), ")") }
+/// The largest value.
+pub fn Total.max<S: Cols, T: Plain>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { call<T, Option<T>>("MAX(", f(move S.at(g.base)), ")") }
+
+/// One row for all rows together, also when there are none.
+pub fn Select.total<S: Cols, R>(q: Select<S>, f: Total<S> -> Picked<R>) -> Query<R> {
+    let from_ = open(q.clone())
+    let one = f(Total<S> { base: ONE })
+    result<S, R>(from_, bound_list(one.exprs, f(Total<S> { base: TWO }).exprs), one.names, [], [])
+}
+
+/// Groups of the rows for which `f` gives the same.
+pub fn Select.group<S: Cols, K: Keys>(move q: Select<S>, f: (move S) -> K) -> Grouped<K, S> {
+    let from_ = open(move q)
+    from_.order = []
+    Grouped<K, S> { q: from_, one: f(move S.at(ONE)), two: f(move S.at(TWO)), having: [], order: [] }
+}
+
+/// Only the groups for which `f` holds.
+pub fn Grouped.having<K: Keys, S: Cols>(move g: Grouped<K, S>, f: (K, Group<S>) -> Expr<bool>) -> Grouped<K, S> {
+    let e = f(g.one, Group<S> { base: ONE })
+    g.having.push(Expr<bool> { pieces: bound(e.pieces, f(g.two, Group<S> { base: TWO }).pieces), hold: e.hold })
+    g
+}
+
+/// Puts the groups in order.
+pub fn Grouped.sort<K: Keys, S: Cols>(move g: Grouped<K, S>, f: (K, Group<S>) -> Vec<Order>) -> Grouped<K, S> {
+    let order = bound_order(f(g.one, Group<S> { base: ONE }), f(g.two, Group<S> { base: TWO }))
+    for o in g.order { order.push(o.clone()) }
+    g.order = order
+    g
+}
+
+/// One row of the result for each group, from its key and its rows.
+pub fn Grouped.map<K: Keys, S: Cols, R>(g: Grouped<K, S>, f: (K, Group<S>) -> Picked<R>) -> Query<R> {
+    let one = f(g.one, Group<S> { base: ONE })
+    let list = bound_list(one.exprs, f(g.two, Group<S> { base: TWO }).exprs)
+    let tail: Vec<Piece> = []
+    let a = g.one.list()
+    let b = g.two.list()
+    for i in 0..a.len() {
+        text(mut tail, if i == 0 { " GROUP BY " } else { ", " })
+        add_all(mut tail, bound(a[i].pieces, b[i].pieces))
+    }
+    add_conditions(mut tail, " HAVING ", g.having)
+    result<S, R>(g.q, list, one.names, tail, g.order)
+}

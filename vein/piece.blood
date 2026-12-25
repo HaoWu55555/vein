@@ -1,0 +1,83 @@
+/// The pieces that statements are made of, and how columns find their table.
+///
+/// A column first carries the number that its query gave it. Each function that a query is given (`where`, `map` ...) is
+/// called twice, with columns of two different numberings: those that differ between the two results belong to this
+/// query, and the others to a query around it. So a subquery can use the columns of the queries around it, and nobody
+/// has to count.
+namespace vein
+
+/// One piece of a statement.
+@derive(Eq, Show)
+priv enum Piece {
+    Text(str)
+    /// Text that the databases want differently.
+    Both { sqlite: str, postgres: str }
+    /// A column of the query that is being built.
+    Own { table: u64, name: str }
+    /// A column of a query around it, or one that has not been sorted out yet.
+    Col { table: u64, name: str }
+    /// A column whose table has its final name. A query is one higher than the highest inside it, so no name hides
+    /// another that is needed.
+    Ref { height: u64, table: u64, name: str }
+    /// The name of a table where it is introduced.
+    Alias { height: u64, table: u64 }
+    Val(sql.Val)
+    /// Field `index` of the parameter struct named `owner`.
+    Slot { owner: str, index: u64 }
+    /// Without text: the statement is only for PostgreSQL, and fails on SQLite with `Usage`.
+    NotSqlite
+    /// Something that no database can be asked, and what running it gives.
+    Bad(sql.Error)
+}
+
+/// The two numberings.
+priv const ONE: u64 = 0x1_0000_0000
+priv const TWO: u64 = 0x2_0000_0000
+
+/// What a function gave for the two numberings, with the query's own columns marked.
+priv fn bound(one: Vec<Piece>, two: Vec<Piece>) -> Vec<Piece> {
+    if one.len() != two.len() { return [.Bad(.Usage)] }
+    let out: Vec<Piece> = Vec.with_capacity(one.len())
+    for i in 0..one.len() {
+        if one[i] is .Col { table: a, name } && two[i] is .Col { table: b, .. } && a != b {
+            out.push(.Own { table: a - ONE, name: name.clone() })
+        } else {
+            out.push(one[i].clone())
+        }
+    }
+    out
+}
+
+/// One higher than the highest query in `pieces`.
+priv fn height_over(pieces: Vec<Piece>) -> u64 {
+    let most: u64 = 0
+    for p in pieces {
+        let h: u64 = match p {
+            .Ref { height, .. } => height
+            .Alias { height, .. } => height
+            _ => 0
+        }
+        most = std.num.max(most, h)
+    }
+    most + 1
+}
+
+/// The query's own columns, when `by` tables come before its own.
+priv fn shifted(pieces: Vec<Piece>, by: u64) -> Vec<Piece> {
+    let out: Vec<Piece> = Vec.with_capacity(pieces.len())
+    for p in pieces {
+        out.push(match p {
+            .Own { table, name } => Piece.Own { table: table + by, name: name.clone() }
+            _ => p.clone()
+        })
+    }
+    out
+}
+
+priv fn add_all(mut to: Vec<Piece>, more: Vec<Piece>) {
+    for p in more { to.push(p.clone()) }
+}
+
+priv fn text(mut to: Vec<Piece>, s: str) { to.push(.Text(s.clone())) }
+
+priv fn quoted(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }

@@ -1,0 +1,86 @@
+/// How values of PostgreSQL's types are read and written.
+namespace vein.types_tests
+
+@derive(vein.Enum, Copy, Eq, Show)
+pub enum Kind { Dog, HouseCat, @vein.Enum(label: "other pet") Other }
+
+fn text<T: vein.Cell>(x: T) -> str {
+    match (try vein.Cell.to_val(x)) {
+        .Ok(.Text(s)) => s.clone()
+        .Ok(.Ext { bytes, .. }) => std.text.from_utf8(bytes.clone()) ?? "?"
+        .Ok(_) => "another value"
+        .Err(e) => std.text.show(e)
+    }
+}
+fn back<T: vein.Cell>(s: str) -> T fails { sql.Error } { vein.Cell.from_val(sql.Val.Text(s.clone()))? }
+
+test "enums are their labels" {
+    assert text(Kind.HouseCat) == "house_cat" && text(Kind.Other) == "other pet"
+    assert back<Kind>("other pet")? == Kind.Other
+    let wrong = try back<Kind>("horse")
+    assert wrong is .Err(.Decode)
+}
+
+test "uuids" {
+    let u = vein.Uuid.parse("F81D4FAE-7dec-11d0-a765-00a0c91e6bf6")?
+    assert "$u" == "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+    assert vein.Uuid.parse("f81d4fae7dec11d0a76500a0c91e6bf6")? == u
+    for s in ["", "f81d4fae", "f81d4fae-7dec-11d0-a765-00a0c91e6bf6a", "f81d4fae-7dec-11d0-a765-00a0c91e6bfg", "f81d4fae-7dec-11d0-a765-00a0c91e6bf"] {
+        let wrong = try vein.Uuid.parse(s)
+        assert wrong is .Err(_)
+    }
+}
+
+test "decimals keep their digits, and equal numbers are equal" {
+    let d = vein.Decimal.parse("-0012.500")?
+    assert text(d) == "-0012.500" && d == vein.Decimal.parse("-12.5")? && d != vein.Decimal.parse("12.5")?
+    assert "${vein.Decimal.of(-5, 2)}" == "-0.05" && "${vein.Decimal.of(1250, 2)}" == "12.50" && "${vein.Decimal.of(7, 0)}" == "7"
+    assert vein.Decimal.parse("0.00")? == vein.Decimal.parse("-0")? && vein.Decimal.parse("0.10")? == vein.Decimal.parse("0.1")?
+    assert vein.Decimal.parse("100")? != vein.Decimal.parse("1")?
+    for s in ["", "-", ".5", "5.", "1e5", "NaN", "1.2.3", " 1"] {
+        let wrong = try vein.Decimal.parse(s)
+        assert wrong is .Err(_)
+    }
+}
+
+test "times" {
+    let t = back<std.time.Timestamp>("2026-12-25 12:30:05.25+05:30")?
+    assert text(t) == "2026-12-25 07:00:05.250000+00:00"
+    assert back<std.time.Timestamp>("1969-12-31 23:59:59.999999+00")? == std.time.Timestamp { ns: -1000 }
+    assert text(std.time.Timestamp { ns: -1000 }) == "1969-12-31 23:59:59.999999+00:00"
+    assert back<std.time.Timestamp>("1900-01-01 00:19:32+00:19:32")? == back<std.time.Timestamp>("1899-12-31 19:00:00-05")?
+    assert text(back<std.time.Date>("0044-03-15")?) == "0044-03-15"
+    assert text(back<std.time.TimeOfDay>("23:59:59.000001")?) == "23:59:59.000001"
+    assert text(back<std.time.DateTime>("2024-02-29 01:02:03")?) == "2024-02-29 01:02:03.000000"
+    for s in ["infinity", "2026-02-30 00:00:00+00", "2026-12-25 24:00:00+00", "2026-12-25 12:00:00", "25/12/2026 12:00:00 UTC", "2026-12-25 12:00:00+0a", "0044-03-15 00:00:00+00 BC", "3000-01-01 00:00:00+00"] {
+        let wrong = try back<std.time.Timestamp>(s)
+        assert wrong is .Err(.Decode)
+    }
+}
+
+test "arrays" {
+    let words: vein.Array<Option<str>> = vein.array([Option.Some("a \"b\" \\ {c},"), .None, .Some("NULL"), .Some("")])
+    assert text(words) == "{\"a \\\"b\\\" \\\\ {c},\",NULL,\"NULL\",\"\"}"
+    assert back<vein.Array<Option<str>>>(text(words))? == words
+    assert back<vein.Array<i32>>("{1,-2,3}")? == vein.array([1i32, -2, 3]) && back<vein.Array<i32>>("{}")?.items.is_empty()
+    assert back<vein.Array<Kind>>("{dog,\"other pet\"}")?.items == [Kind.Dog, Kind.Other]
+    for s in ["", "{", "{1,NULL}", "{{1,2},{3,4}}", "{1,2", "{99999999999}", "{\"1}", "{1,}"] {
+        let wrong = try back<vein.Array<i32>>(s)
+        assert wrong is .Err(.Decode)
+    }
+}
+
+test "a year that cannot be written is refused, also inside an array" {
+    let far = std.time.add_days(std.time.parse_date("9999-12-31")?, 1)
+    let one = try vein.Cell.to_val(far)
+    let two = try vein.Cell.to_val(vein.Array<std.time.Date> { items: [far] })
+    assert one is .Err(.Usage) && two is .Err(.Usage)
+}
+
+test "random uuids are of version 4 and differ" {
+    provide { std.sys.Random.Live } {
+        let a = vein.Uuid.random()?
+        let b = "${vein.Uuid.random()?}"
+        assert a != vein.Uuid.parse(b)? && b.byte(14) == '4' && "89ab".contains(b[19..20])
+    }
+}

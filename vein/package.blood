@@ -1,0 +1,8 @@
+/// Typed queries that are checked and turned into SQL when the program is built.
+Package {
+    name: "vein"
+    version: "0.1.0"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+    test_caps: [.Clock, .Fs, .Random, .Stdio]
+    test_deps: [Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+}

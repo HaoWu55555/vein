@@ -1,0 +1,307 @@
+/// Inserts, updates and deletes.
+namespace vein
+
+/// What a statement that returns no rows returns: see `run`.
+@derive(Copy, Eq, Show)
+pub struct Done {}
+
+/// The columns of one table, which can be changed: not those of a join.
+pub trait Lone {
+    fn table() -> str
+}
+
+/// A new row: `T.New`, all columns of a table but those that are marked `auto`.
+pub trait Fresh {
+    fn columns() -> Vec<str>
+    fn values(x: Self) -> Vec<Raw>
+}
+
+priv enum Verb {
+    Insert { columns: Vec<str>, rows: Vec<Vec<Piece>> }
+    Update(Vec<Assign>)
+    Delete
+}
+
+/// A column and its new value.
+pub struct Assign {
+    priv column: Vec<Piece>
+    priv value: Vec<Piece>
+}
+
+/// Gives a column a value: `p.age.set(p.age.plus(1))`.
+pub fn Expr.set<T, V: Operand<T>>(column: Expr<T>, v: V) -> Assign { Assign { column: column.pieces.clone(), value: v.expr().pieces.clone() } }
+
+/// An update or a delete of rows in the table whose columns are `S`.
+pub struct Change<S> {
+    priv table: str
+    priv verb: Verb
+    priv conflict: Vec<Piece>
+    priv filters: Vec<Expr<bool>>
+}
+
+/// New rows for the table whose columns are `S`.
+pub struct Insert<S> { priv change: Change<S> }
+
+/// The numbering for the row that could not be inserted.
+priv const NEW: u64 = 0x3_0000_0000
+
+/// The names of a changed table: it has no other name, so that `RETURNING` works the same everywhere.
+priv fn in_table(table: str, pieces: Vec<Piece>) -> Vec<Piece> {
+    let out: Vec<Piece> = Vec.with_capacity(pieces.len())
+    for p in pieces {
+        out.push(match p {
+            .Own { name, .. } => Piece.Text("${quoted(table)}.${quoted(name)}")
+            .Col { table: t, name } => if t == NEW { Piece.Text("excluded.${quoted(name)}") } else { p.clone() }
+            _ => p.clone()
+        })
+    }
+    out
+}
+
+/// The name of a column alone, as `SET` and `ON CONFLICT` want it.
+priv fn bare(pieces: Vec<Piece>) -> Piece {
+    if pieces.len() == 1 && pieces[0] is .Own { name, .. } { return .Text(quoted(name)) }
+    .Bad(.Usage)
+}
+
+priv fn bound_sets(one: Vec<Assign>, two: Vec<Assign>) -> Vec<Assign> {
+    if one.len() != two.len() || one.is_empty() { return [Assign { column: [.Bad(.Usage)], value: [] }] }
+    let out: Vec<Assign> = []
+    for i in 0..one.len() { out.push(Assign { column: bound(one[i].column, two[i].column), value: bound(one[i].value, two[i].value) }) }
+    out
+}
+
+priv fn add_sets(mut all: Vec<Piece>, sets: Vec<Assign>) {
+    text(mut all, " SET ")
+    for i in 0..sets.len() {
+        if i > 0 { text(mut all, ", ") }
+        all.push(bare(sets[i].column))
+        text(mut all, " = ")
+        add_all(mut all, sets[i].value)
+    }
+}
+
+priv fn change_pieces<S>(c: Change<S>) -> Vec<Piece> {
+    let name = quoted(c.table)
+    let all: Vec<Piece> = []
+    match c.verb {
+        .Insert { columns, rows } => {
+            // Nothing to insert is a statement that does nothing.
+            if rows.is_empty() { return [.Text("DELETE FROM $name WHERE 1 = 0")] }
+            text(mut all, "INSERT INTO $name (")
+            for i in 0..columns.len() { text(mut all, "${if i > 0 { ", " } else { "" }}${quoted(columns[i])}") }
+            text(mut all, ") VALUES ")
+            for i in 0..rows.len() {
+                text(mut all, if i > 0 { ", (" } else { "(" })
+                add_all(mut all, rows[i])
+                text(mut all, ")")
+            }
+            add_all(mut all, c.conflict)
+        }
+        .Update(sets) => {
+            text(mut all, "UPDATE $name")
+            add_sets(mut all, sets)
+        }
+        .Delete => text(mut all, "DELETE FROM $name")
+    }
+    add_conditions(mut all, " WHERE ", c.filters)
+    in_table(c.table, all)
+}
+
+priv fn change_query<S, R>(c: Change<S>, move all: Vec<Piece>, kind: Kind) -> Query<R> {
+    let rest = in_table(c.table, all)
+    let height = height_over(rest)
+    Query<R> { list: [], names: [], rest, height, distinct: false, set: .None, order: [], limit: .None, offset: .None, kind }
+}
+
+/// The statement, to finish it with `vein.ready` or `vein.stmt`, or for a `Batch`.
+pub fn Change.done<S>(c: Change<S>) -> Query<Done> { change_query<S, Done>(c, change_pieces(c), .Exec) }
+
+/// The statement, which gives what `f` chooses from each changed row: after an update its new values, after a delete the old.
+pub fn Change.returning<S: Cols, R>(c: Change<S>, f: S -> Picked<R>) -> Query<R> {
+    let all = change_pieces(c)
+    let list = bound_list(f(S.at(ONE)).exprs, f(S.at(TWO)).exprs)
+    for i in 0..list.len() {
+        text(mut all, if i == 0 { " RETURNING " } else { ", " })
+        add_all(mut all, list[i])
+    }
+    change_query<S, R>(c, move all, .Returning)
+}
+
+/// As `returning`, with one value for each row.
+pub fn Change.returning_only<S: Cols, T>(c: Change<S>, f: (move S) -> Expr<T>) -> Query<T> {
+    let all = change_pieces(c)
+    text(mut all, " RETURNING ")
+    add_all(mut all, bound(f(move S.at(ONE)).pieces, f(move S.at(TWO)).pieces))
+    change_query<S, T>(c, move all, .Returning)
+}
+
+/// Does it, and gives how many rows it changed.
+pub fn Change.run<S>(c: Change<S>) -> u64 needs { sql.Db } fails { sql.Error } { c.done().run()? }
+
+/// The statement, to finish it with `vein.ready` or `vein.stmt`, or for a `Batch`.
+pub fn Insert.done<S>(i: Insert<S>) -> Query<Done> { i.change.done() }
+
+/// The statement, which gives what `f` chooses from each new row, with the values that the database filled in.
+pub fn Insert.returning<S: Cols, R>(i: Insert<S>, f: S -> Picked<R>) -> Query<R> { i.change.returning(f) }
+
+/// As `returning`, with one value for each row: `.returning_only { move p => p.id }`.
+pub fn Insert.returning_only<S: Cols, T>(i: Insert<S>, f: (move S) -> Expr<T>) -> Query<T> { i.change.returning_only(f) }
+
+/// How many parameters one statement may have on both databases.
+priv const MOST: u64 = 32000
+
+/// Inserts the rows, all or none, and gives how many. As many as needed of the largest statements that the databases take.
+pub fn Insert.run<S>(i: Insert<S>) -> u64 needs { sql.Db } fails { sql.Error } {
+    let .Insert { columns, rows } = i.change.verb else { fail sql.Error.Internal }
+    if rows.is_empty() { return 0 }
+    let each = std.num.max(MOST / std.num.max(columns.len(), 1), 1)
+    if rows.len() <= each { return i.done().run()? }
+    let batch = Batch.new()
+    let from_ = 0
+    while from_ < rows.len() {
+        let some: Vec<Vec<Piece>> = []
+        for n in from_..std.num.min(from_ + each, rows.len()) { some.push(rows[n].clone()) }
+        let c = Change<S> { table: i.change.table.clone(), verb: .Insert { columns: columns.clone(), rows: some }, conflict: i.change.conflict.clone(), filters: [] }
+        batch.add(c.done())
+        from_ += each
+    }
+    let count: u64 = 0
+    for n in batch.run()? { count += n }
+    count
+}
+
+/// Leaves out the rows that a unique column or key refuses.
+pub fn Insert.or_ignore<S>(move i: Insert<S>) -> Insert<S> {
+    i.change.conflict = [.Text(" ON CONFLICT DO NOTHING")]
+    i
+}
+
+/// Where a row with the same `key` is there already, changes that one instead. `key` is a column, or two or three of them,
+/// that must be unique in the table. `set` gets the row that is there, and the new one that could not be inserted.
+pub fn Insert.or_update<S: Cols, K: Keys>(move i: Insert<S>, key: (move S) -> K, set: (S, S) -> Vec<Assign>) -> Insert<S> {
+    let all: Vec<Piece> = [.Text(" ON CONFLICT (")]
+    let a = key(move S.at(ONE)).list()
+    let b = key(move S.at(TWO)).list()
+    for n in 0..a.len() {
+        if n > 0 { text(mut all, ", ") }
+        all.push(bare(bound(a[n].pieces, b[n].pieces)))
+    }
+    text(mut all, ") DO UPDATE")
+    add_sets(mut all, bound_sets(set(S.at(ONE), S.at(NEW)), set(S.at(TWO), S.at(NEW))))
+    i.change.conflict = all
+    i
+}
+
+priv fn insert_rows<S, N: Fresh>(table: str, xs: Vec<N>) -> Insert<S> {
+    let rows: Vec<Vec<Piece>> = []
+    for x in xs {
+        let row: Vec<Piece> = []
+        for v in x.values() {
+            if !row.is_empty() { text(mut row, ", ") }
+            add_all(mut row, v.pieces)
+        }
+        rows.push(row)
+    }
+    Insert<S> { change: Change<S> { table: table.clone(), verb: .Insert { columns: N.columns(), rows }, conflict: [], filters: [] } }
+}
+
+/// One new row with only the columns that `f` sets, which can be parameters: `Person.all().insert_set { p => [p.name.set(s.name)] }`.
+/// The database fills in the others, and refuses the row if it cannot.
+pub fn Select.insert_set<S: Cols + Lone>(q: Select<S>, f: S -> Vec<Assign>) -> Insert<S> {
+    let sets = bound_sets(f(Cols.at<S>(ONE)), f(Cols.at<S>(TWO)))
+    let columns: Vec<str> = []
+    let row: Vec<Piece> = []
+    for s in sets {
+        if !row.is_empty() { text(mut row, ", ") }
+        if s.column.len() == 1 && s.column[0] is .Own { name, .. } {
+            columns.push(name.clone())
+        } else {
+            row.push(.Bad(.Usage))
+        }
+        add_all(mut row, s.value)
+    }
+    // Conditions say nothing about a new row.
+    if !is_whole_table(q) { row.push(.Bad(.Usage)) }
+    Insert<S> { change: Change<S> { table: Lone.table<S>(), verb: .Insert { columns, rows: [row] }, conflict: [], filters: [] } }
+}
+
+priv fn is_whole_table<S>(q: Select<S>) -> bool { changeable(q) && q.filters.is_empty() }
+
+/// Whether nothing but conditions chooses the rows.
+priv fn changeable<S>(q: Select<S>) -> bool { q.sources.len() == 1 && q.sources[0].origin is .Table(_) && q.order.is_empty() && q.limit is .None && q.offset is .None }
+
+priv fn change_of<S: Lone>(q: Select<S>, verb: Verb) -> Change<S> {
+    let filters = q.filters.clone()
+    if !changeable(q) { filters.push(Expr<bool> { pieces: [.Bad(.Usage)], hold: .Atom }) }
+    Change<S> { table: S.table(), verb: verb.clone(), conflict: [], filters }
+}
+
+/// Changes the rows: `f` gives the new values, which can use the old ones. After a `sort`, `limit` or `offset` it fails with `Usage`.
+pub fn Select.update<S: Cols + Lone>(q: Select<S>, f: S -> Vec<Assign>) -> Change<S> { change_of(q, .Update(bound_sets(f(Cols.at<S>(ONE)), f(Cols.at<S>(TWO))))) }
+
+/// Deletes the rows: without a `where` before it, all of the table. After a `sort`, `limit` or `offset` it fails with `Usage`.
+pub fn Select.delete<S: Cols + Lone>(q: Select<S>) -> Change<S> { change_of(q, .Delete) }
+
+/// Several statements that are sent together, and done all or not at all.
+pub struct Batch { priv all: Vec<Finished> }
+
+pub fn Batch.new() -> Batch { Batch { all: [] } }
+
+pub fn Batch.add(mut b: Batch, q: Query<Done>) { b.all.push(finished(q)) }
+
+/// Adds a finished statement with its parameters.
+pub fn Batch.add_stmt<P: Params>(mut b: Batch, s: Stmt<P, Done>, p: P) fails { sql.Error } {
+    let args: Vec<Arg> = []
+    for v in params_of(s.done, p.vals()?)? { args.push(.Val(v.clone())) }
+    b.all.push(Finished { sqlite: s.done.sqlite.clone(), postgres: s.done.postgres.clone(), args, kind: s.done.kind })
+}
+
+/// Does them in order, and gives how many rows each changed.
+pub fn Batch.run(b: Batch) -> Vec<u64> needs { sql.Db } fails { sql.Error } {
+    let ops: Vec<sql.BatchOp> = []
+    for f in b.all {
+        let words = text_for(f, sql.Db.dialect())?
+        ops.push(sql.BatchOp { kind: .Exec, params: params_here(f, [])?, stmt_id: std.num.max(std.hash.wyhash(words, 0), 1), sql: words })
+    }
+    if ops.is_empty() { return [] }
+    // PostgreSQL does what is sent together in one transaction. SQLite would do one after the other.
+    let outs = if sql.Db.dialect() is .Postgres { sql.Db.run_batch(.Auto, ops)? } else { sql.tx { t => sql.Db.run_batch(.In(t.id()), ops)? }? }
+    let counts: Vec<u64> = []
+    for out in outs {
+        counts.push(match out {
+            .Exec { changes } => changes.to_u64()
+            _ => fail sql.Error.Internal
+        })
+    }
+    counts
+}
+
+priv fn exec(f: Finished, given: Vec<sql.Val>) -> u64 needs { sql.Db } fails { sql.Error } {
+    let params = params_here(f, given)?
+    let words = text_for(f, sql.Db.dialect())?
+    let .Exec { changes } = sql.Db.run(.Auto, .Exec, words, params, std.num.max(std.hash.wyhash(words, 0), 1))? else { fail sql.Error.Internal }
+    changes.to_u64()
+}
+
+/// Does it, and gives how many rows it changed.
+pub fn Query.run(q: Query<Done>) -> u64 needs { sql.Db } fails { sql.Error } { exec(finished(q), [])? }
+/// Does it, and gives how many rows it changed.
+pub fn Ready.run(r: Ready<Done>) -> u64 needs { sql.Db } fails { sql.Error } { exec(r.done, [])? }
+/// Does it with the parameters `p`, and gives how many rows it changed.
+pub fn Stmt.run<P: Params>(s: Stmt<P, Done>, p: P) -> u64 needs { sql.Db } fails { sql.Error } { exec(s.done, p.vals()?)? }
+
+/// Does it once with each of `ps`, all or none, and gives how many rows it changed in total.
+pub fn Stmt.run_each<P: Params>(s: Stmt<P, Done>, ps: Vec<P>) -> u64 needs { sql.Db } fails { sql.Error } {
+    let batch = Batch.new()
+    for p in ps { batch.add_stmt(s, p)? }
+    let count: u64 = 0
+    for n in batch.run()? { count += n }
+    count
+}
+
+/// Referenced by what `@derive(vein.Table)` writes.
+pub fn vein.internal.insert<S, N: Fresh>(table: str, xs: Vec<N>) -> Insert<S> { insert_rows<S, N>(table, xs) }
+
+/// Referenced by what `@derive(vein.Table)` writes.
+pub fn vein.internal.fresh<T: Cell>(x: T) -> Raw { raw_of(value(x)) }

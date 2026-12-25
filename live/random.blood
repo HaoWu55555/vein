@@ -1,0 +1,353 @@
+/// Random queries, each also done on plain lists: both must give the same rows.
+namespace live
+
+/// Numbers that look random and are the same for the same seed.
+@derive(Copy)
+pub struct Dice { pub state: u64 }
+
+@overflow(wrap)
+fn Dice.next(mut d: Dice) -> u64 {
+    d.state = d.state + 0x9E3779B97F4A7C15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+/// A number below `n`.
+fn Dice.below(mut d: Dice, n: u64) -> u64 { d.next() % n }
+fn Dice.small(mut d: Dice) -> i64 { d.below(8).to_i64() - 2 }
+
+@derive(vein.Table, Eq, Show)
+pub struct Person { pub id: i64, pub name: str, pub age: i64, pub score: Option<i64> }
+
+@derive(vein.Table, Eq, Show)
+pub struct Pet { pub id: i64, pub owner_id: i64, pub name: str, pub weight: Option<i64> }
+
+@derive(vein.Row, Eq, Show)
+pub struct Both { pub id: i64, pub name: str, pub age: i64, pub score: Option<i64>, pub pet: Option<i64>, pub weight: Option<i64> }
+
+@derive(vein.Row, Copy, Eq, Show)
+pub struct Sums { pub age: i64, pub n: i64, pub sum: i64, pub low: Option<i64>, pub high: Option<i64>, pub names: i64 }
+
+/// A condition on the numbers of a row: `a` is a column that is always there and `b` one that may be missing.
+enum Cond {
+    A { op: u64, n: i64 }
+    B { op: u64, n: i64 }
+    AB { op: u64 }
+    Missing
+    There
+    OneOf(Vec<i64>)
+    And(Box<Cond>, Box<Cond>)
+    Or(Box<Cond>, Box<Cond>)
+    Not(Box<Cond>)
+}
+
+fn cond(mut d: Dice, deep: u64) -> Cond {
+    let pick = d.below(if deep == 0 { 6 } else { 9 })
+    match pick {
+        0 => .A { op: d.below(6), n: d.small() }
+        1 => .B { op: d.below(6), n: d.small() }
+        2 => .AB { op: d.below(6) }
+        3 => .Missing
+        4 => .There
+        5 => {
+            let xs: Vec<i64> = []
+            for _ in 0..d.below(4) { xs.push(d.small()) }
+            .OneOf(xs)
+        }
+        6 => .And(Box.new(cond(mut d, deep - 1)), Box.new(cond(mut d, deep - 1)))
+        7 => .Or(Box.new(cond(mut d, deep - 1)), Box.new(cond(mut d, deep - 1)))
+        _ => .Not(Box.new(cond(mut d, deep - 1)))
+    }
+}
+
+fn compared(op: u64, a: vein.Expr<i64>, b: vein.Expr<i64>) -> vein.Expr<bool> {
+    match op {
+        0 => a.eq(b)
+        1 => a.ne(b)
+        2 => a.lt(b)
+        3 => a.le(b)
+        4 => a.gt(b)
+        _ => a.ge(b)
+    }
+}
+
+fn Cond.sql(c: Cond, a: vein.Expr<i64>, b: vein.Expr<Option<i64>>) -> vein.Expr<bool> {
+    match c {
+        .A { op, n } => compared(op, a, vein.value(n))
+        .B { op, n } => compared(op, b.known(), vein.value(n))
+        .AB { op } => compared(op, a, b.known())
+        .Missing => b.is_null()
+        .There => b.is_not_null()
+        .OneOf(xs) => a.in_list(xs)
+        .And(x, y) => x.get().sql(a, b).and(y.get().sql(a, b))
+        .Or(x, y) => x.get().sql(a, b).or(y.get().sql(a, b))
+        .Not(x) => x.get().sql(a, b).not()
+    }
+}
+
+fn holds(op: u64, a: Option<i64>, b: Option<i64>) -> Option<bool> {
+    let .Some(x) = a else { return .None }
+    let .Some(y) = b else { return .None }
+    .Some(match op {
+        0 => x == y
+        1 => x != y
+        2 => x < y
+        3 => x <= y
+        4 => x > y
+        _ => x >= y
+    })
+}
+
+/// The same with the three values of SQL.
+fn Cond.test(c: Cond, a: i64, b: Option<i64>) -> Option<bool> {
+    match c {
+        .A { op, n } => holds(op, .Some(a), .Some(n))
+        .B { op, n } => holds(op, b, .Some(n))
+        .AB { op } => holds(op, .Some(a), b)
+        .Missing => .Some(b is .None)
+        .There => .Some(b is .Some(_))
+        .OneOf(xs) => .Some(xs.contains(a))
+        .And(x, y) => {
+            let p = x.get().test(a, b)
+            let q = y.get().test(a, b)
+            if p == .Some(false) || q == .Some(false) { .Some(false) } else if p is .None || q is .None { .None } else { .Some(true) }
+        }
+        .Or(x, y) => {
+            let p = x.get().test(a, b)
+            let q = y.get().test(a, b)
+            if p == .Some(true) || q == .Some(true) { .Some(true) } else if p is .None || q is .None { .None } else { .Some(false) }
+        }
+        .Not(x) => match x.get().test(a, b) {
+            .Some(v) => .Some(!v)
+            .None => .None
+        }
+    }
+}
+
+fn people(mut d: Dice) -> Vec<Person> {
+    let out: Vec<Person> = []
+    for i in 0..6 + d.below(8) {
+        let score: Option<i64> = if d.below(3) == 0 { .None } else { .Some(d.small()) }
+        out.push(Person { id: i.to_i64(), name: ["ann", "bob", "cy", "di"][d.below(4)].clone(), age: d.small(), score })
+    }
+    out
+}
+
+fn pets(mut d: Dice, owners: u64) -> Vec<Pet> {
+    let out: Vec<Pet> = []
+    for i in 0..d.below(14) {
+        let weight: Option<i64> = if d.below(3) == 0 { .None } else { .Some(d.small()) }
+        out.push(Pet { id: i.to_i64(), owner_id: d.below(owners + 2).to_i64(), name: ["ann", "rex", "tom"][d.below(3)].clone(), weight })
+    }
+    out
+}
+
+/// A random query over one table, and its rows.
+fn some_people(mut d: Dice, all: Vec<Person>, toys: Vec<Pet>) -> (vein.Select<Person.Cols>, Vec<Person>) {
+    let q = Person.all()
+    let rows = all.clone()
+    for _ in 0..d.below(5) {
+        match d.below(5) {
+            0 | 1 => {
+                let c = cond(mut d, 2)
+                q = q.where { p => c.sql(p.age, p.score) }
+                rows = rows.filter { r => c.test(r.age, r.score) == .Some(true) }
+            }
+            2 => {
+                let c = cond(mut d, 1)
+                let not = d.below(2) == 0
+                q = q.where { p =>
+                    let e = Pet.all().where({ t => t.owner_id.eq(p.id).and(c.sql(p.age, t.weight)) }).exists()
+                    if not { e.not() } else { e }
+                }
+                rows = rows.filter { r => toys.any({ t => t.owner_id == r.id && c.test(r.age, t.weight) == .Some(true) }) != not }
+            }
+            3 => {
+                let c = cond(mut d, 1)
+                q = q.where { p => p.id.in_query(Pet.all().where({ t => c.sql(t.owner_id, t.weight) }).only { move t => t.owner_id }) }
+                rows = rows.filter { r => toys.any { t => t.owner_id == r.id && c.test(t.owner_id, t.weight) == .Some(true) } }
+            }
+            _ => {
+                let up = d.below(2) == 0
+                q = q.sort { p => [if up { p.score.asc().nulls_first() } else { p.score.desc().nulls_last() }, p.id.asc()] }
+                rows.sort_by { a, b =>
+                    let c = order(a.score, b.score)
+                    if c != 0 { by(if up { c } else { -c }) } else { by(sign(a.id, b.id)) }
+                }
+                if d.below(3) > 0 {
+                    let skip = d.below(4)
+                    let most = d.below(8)
+                    q = q.offset(skip).limit(most)
+                    rows = part(rows, skip, most)
+                }
+            }
+        }
+    }
+    (q, rows)
+}
+
+fn sign(a: i64, b: i64) -> i64 { if a < b { -1 } else if a > b { 1 } else { 0 } }
+fn by(n: i64) -> Ordering { if n < 0 { .Less } else if n > 0 { .Greater } else { .Equal } }
+/// A missing value is smaller than any other.
+fn order(a: Option<i64>, b: Option<i64>) -> i64 {
+    match a {
+        .None => if b is .None { 0 } else { -1 }
+        .Some(x) => match b {
+            .None => 1
+            .Some(y) => sign(x, y)
+        }
+    }
+}
+
+fn part<T: std.Clone>(rows: Vec<T>, skip: u64, most: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in skip..std.num.max(skip, std.num.min(rows.len(), skip + most)) { out.push(rows[i].clone()) }
+    out
+}
+
+fn shown<T: std.Show>(rows: Vec<T>) -> Vec<str> { rows.map { r => std.text.show(r) } }
+fn sorted(move rows: Vec<str>) -> Vec<str> {
+    rows.sort()
+    rows
+}
+fn once(move rows: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { if !out.contains(r) { out.push(r.clone()) } }
+    out
+}
+
+/// The rows, or what went wrong as the only one.
+fn rows_of<R: vein.Row + std.Show>(q: vein.Query<R>) -> Vec<str> needs { sql.Db } {
+    try { shown(q.all()?) } catch { e => [std.text.show(e)] }
+}
+
+/// How the queries of some rounds went.
+@derive(Copy, Eq, Show)
+pub struct Score { pub agree: u64, pub refused: u64, pub all: u64 }
+
+fn Score.same(mut score: Score, seed: u64, what: str, sql_text: str, got: Vec<str>, want: Vec<str>) needs { sql.Db, std.sys.Stdio } {
+    score.all += 1
+    if got == want {
+        score.agree += 1
+        return
+    }
+    // Blood's own SQLite cannot run an `EXISTS` that uses a second column of the query around it. SQLite itself can.
+    if sql.Db.dialect() is .Sqlite && got == ["Error.Usage"] && sql_text.contains("EXISTS (") {
+        score.refused += 1
+        return
+    }
+    std.sys.Stdio.eprintln("seed $seed, $what:\n$sql_text\ndatabase: ${std.text.show(got)}\nlists:    ${std.text.show(want)}")
+}
+
+/// One round: new tables and several queries over them.
+pub fn round(seed: u64, mut score: Score) needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let d = Dice { state: seed }
+    let all = people(mut d)
+    let toys = pets(mut d, all.len())
+    let words = "DELETE FROM person; DELETE FROM pet;"
+    for p in all { words.push("INSERT INTO person VALUES (${p.id}, '${p.name}', ${p.age}, ${number(p.score)});") }
+    for t in toys { words.push("INSERT INTO pet VALUES (${t.id}, ${t.owner_id}, '${t.name}', ${number(t.weight)});") }
+    sql.exec_script(words)?
+    let dialect = sql.Db.dialect()
+    for _ in 0..4 {
+        let (q, rows) = some_people(mut d, all, toys)
+        let whole = q.map { p => p.row() }
+        // Rows are in a known order only after a sort.
+        score.same(seed, "people", whole.text(dialect)?, sorted(rows_of(whole)), sorted(shown(rows)))
+        score.same(seed, "count", q.count().text(dialect)?, rows_of(q.count()), ["${rows.len()}"])
+
+        let (r, more) = some_people(mut d, all, toys)
+        let other = r.map { p => p.row() }
+        let pick = d.below(4)
+        let two = match pick {
+            0 => whole.union(other)
+            1 => whole.union_all(other)
+            2 => whole.intersect(other)
+            _ => whole.except(other)
+        }
+        let a = shown(rows)
+        let b = shown(more)
+        let want: Vec<str> = match pick {
+            0 => {
+                for x in b { a.push(x.clone()) }
+                once(a)
+            }
+            1 => {
+                for x in b { a.push(x.clone()) }
+                a
+            }
+            2 => once(a).filter { x => b.contains(x) }
+            _ => once(a).filter { x => !b.contains(x) }
+        }
+        score.same(seed, "combination $pick", two.text(dialect)?, sorted(rows_of(two)), sorted(want))
+
+        let ages = q.only({ move p => p.age }).distinct().sort_by("value", .Desc)
+        let every = rows.map { p => p.age }
+        every.sort_by { x, y => by(sign(y, x)) }
+        score.same(seed, "distinct", ages.text(dialect)?, rows_of(ages), once(shown(every)))
+
+        // Pets of a query, joined, with or without the people who have none.
+        let c = cond(mut d, 2)
+        let on = cond(mut d, 1)
+        let after = cond(mut d, 1)
+        let some = Pet.all().where { t => c.sql(t.owner_id, t.weight) }
+        let few = toys.filter { t => c.test(t.owner_id, t.weight) == .Some(true) }
+        let left = d.below(2) == 0
+        let joined: Vec<Both> = []
+        for p in rows {
+            let any = false
+            for t in few {
+                if t.owner_id == p.id && on.test(p.age, t.weight) == .Some(true) {
+                    any = true
+                    joined.push(Both { id: p.id, name: p.name.clone(), age: p.age, score: p.score, pet: .Some(t.id), weight: t.weight })
+                }
+            }
+            if left && !any { joined.push(Both { id: p.id, name: p.name.clone(), age: p.age, score: p.score, pet: .None, weight: .None }) }
+        }
+        let kept = joined.filter { x => after.test(x.age, x.weight) == .Some(true) }
+        let list = if left {
+            q.clone().left_join(some) { p, t => t.owner_id.eq(p.id).and(on.sql(p.age, t.weight)) }
+                .where({ x => after.sql(x.0.age, x.1.flat { move t => t.weight }) })
+                .map { x => Both.of(x.0.id, x.0.name, x.0.age, x.0.score, x.1.get { move t => t.id }, x.1.flat { move t => t.weight }) }
+        } else {
+            q.clone().join(some) { p, t => t.owner_id.eq(p.id).and(on.sql(p.age, t.weight)) }
+                .where({ x => after.sql(x.0.age, x.1.weight) })
+                .map { x => Both.of(x.0.id, x.0.name, x.0.age, x.0.score, x.1.id.maybe(), x.1.weight) }
+        }
+        score.same(seed, if left { "left join" } else { "join" }, list.text(dialect)?, sorted(rows_of(list)), sorted(shown(kept)))
+
+        let least = d.below(3).to_i64()
+        let groups = q.group({ move p => p.age }).having({ _, g => g.count().gt(least) }).sort({ k, _ => [k.asc()] })
+            .map { k, g => Sums.of(k, g.count(), g.sum { move p => p.id }, g.min { move p => p.score }, g.max { move p => p.score }, g.count_distinct { move p => p.name }) }
+        score.same(seed, "groups", groups.text(dialect)?, rows_of(groups), shown(grouped(rows, least)))
+    }
+}
+
+fn grouped(rows: Vec<Person>, least: i64) -> Vec<Sums> {
+    let out: Vec<Sums> = []
+    for age in -2i64..6 {
+        let own = rows.filter { p => p.age == age }
+        if own.is_empty() || own.len().to_i64() <= least { continue }
+        let sum: i64 = 0
+        let low: Option<i64> = .None
+        let high: Option<i64> = .None
+        for p in own {
+            sum += p.id
+            if p.score is .Some(_) {
+                if low is .None || order(p.score, low) < 0 { low = p.score }
+                if order(p.score, high) > 0 { high = p.score }
+            }
+        }
+        out.push(Sums { age, n: own.len().to_i64(), sum, low, high, names: once(own.map { p => p.name.clone() }).len().to_i64() })
+    }
+    out
+}
+
+fn number(n: Option<i64>) -> str {
+    match n {
+        .Some(x) => "$x"
+        .None => "NULL"
+    }
+}

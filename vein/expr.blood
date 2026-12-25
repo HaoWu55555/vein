@@ -1,0 +1,286 @@
+/// Typed SQL expressions.
+namespace vein
+
+/// How tightly an expression holds together: a looser one gets parentheses inside a tighter one.
+@derive(Copy, Eq, Ord)
+priv enum Hold { Atom, Compare, And, Or }
+
+/// An SQL expression whose value in Blood is a `T`.
+pub struct Expr<T> {
+    priv pieces: Vec<Piece>
+    priv hold: Hold
+}
+
+/// A type whose values can be compared in SQL. `Option` is not one: a comparison with NULL is neither true nor false.
+pub trait Plain {
+    fn plain() -> bool { true }
+}
+
+/// What can stand on the right of a comparison with a `T`: a `T`, or an expression of one.
+pub trait Operand<T> {
+    fn expr(x: Self) -> Expr<T>
+}
+
+impl<T> Operand<T> for Expr<T> { fn expr(x: Expr<T>) -> Expr<T> { x.clone() } }
+
+priv fn atom<T>(move piece: Piece) -> Expr<T> { Expr<T> { pieces: [piece], hold: .Atom } }
+
+/// A missing value and one that is there, for a column that may be missing.
+impl<T: Cell> Operand<Option<T>> for Option<T> { fn expr(x: Option<T>) -> Expr<Option<T>> { value(x) } }
+
+/// A value, sent to the database as a bound parameter.
+pub fn value<T: Cell>(x: T) -> Expr<T> {
+    match (try Cell.to_val(x)) {
+        .Ok(v) => atom<T>(.Val(v))
+        .Err(e) => atom<T>(.Bad(e))
+    }
+}
+
+impl Plain for bool {}
+impl Plain for i8 {}
+impl Plain for i16 {}
+impl Plain for i32 {}
+impl Plain for i64 {}
+impl Plain for u8 {}
+impl Plain for u16 {}
+impl Plain for u32 {}
+impl Plain for u64 {}
+impl Plain for f32 {}
+impl Plain for f64 {}
+impl Plain for str {}
+impl Plain for Vec<u8> {}
+
+impl Operand<bool> for bool { fn expr(x: bool) -> Expr<bool> { value(x) } }
+impl Operand<i8> for i8 { fn expr(x: i8) -> Expr<i8> { value(x) } }
+impl Operand<i16> for i16 { fn expr(x: i16) -> Expr<i16> { value(x) } }
+impl Operand<i32> for i32 { fn expr(x: i32) -> Expr<i32> { value(x) } }
+impl Operand<i64> for i64 { fn expr(x: i64) -> Expr<i64> { value(x) } }
+impl Operand<u8> for u8 { fn expr(x: u8) -> Expr<u8> { value(x) } }
+impl Operand<u16> for u16 { fn expr(x: u16) -> Expr<u16> { value(x) } }
+impl Operand<u32> for u32 { fn expr(x: u32) -> Expr<u32> { value(x) } }
+impl Operand<u64> for u64 { fn expr(x: u64) -> Expr<u64> { value(x) } }
+impl Operand<f32> for f32 { fn expr(x: f32) -> Expr<f32> { value(x) } }
+impl Operand<f64> for f64 { fn expr(x: f64) -> Expr<f64> { value(x) } }
+impl Operand<str> for str { fn expr(x: str) -> Expr<str> { value(x) } }
+impl Operand<Vec<u8>> for Vec<u8> { fn expr(x: Vec<u8>) -> Expr<Vec<u8>> { value(x) } }
+
+/// Adds `e`, in parentheses when it holds looser than `most`.
+priv fn add_held<T>(mut to: Vec<Piece>, e: Expr<T>, most: Hold) {
+    let wrap = e.hold > most
+    if wrap { to.push(.Text("(")) }
+    add_all(mut to, e.pieces)
+    if wrap { to.push(.Text(")")) }
+}
+
+priv fn infix<A, B>(a: Expr<A>, op: str, b: Expr<B>, most: Hold, hold: Hold) -> Expr<bool> {
+    let pieces: Vec<Piece> = []
+    add_held(mut pieces, a, most)
+    pieces.push(.Text(op.clone()))
+    add_held(mut pieces, b, most)
+    Expr<bool> { pieces, hold }
+}
+
+priv fn postfix<A>(a: Expr<A>, op: str) -> Expr<bool> {
+    let pieces: Vec<Piece> = []
+    add_held(mut pieces, a, .Atom)
+    pieces.push(.Text(op.clone()))
+    Expr<bool> { pieces, hold: .Compare }
+}
+
+pub fn Expr.eq<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " = ", b.expr(), .Atom, .Compare) }
+pub fn Expr.ne<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " <> ", b.expr(), .Atom, .Compare) }
+pub fn Expr.lt<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " < ", b.expr(), .Atom, .Compare) }
+pub fn Expr.le<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " <= ", b.expr(), .Atom, .Compare) }
+pub fn Expr.gt<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " > ", b.expr(), .Atom, .Compare) }
+pub fn Expr.ge<T: Plain, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<bool> { infix(a, " >= ", b.expr(), .Atom, .Compare) }
+
+/// Both conditions.
+pub fn Expr.and(a: Expr<bool>, b: Expr<bool>) -> Expr<bool> { infix(a, " AND ", b, .And, .And) }
+
+/// One condition or the other, or both.
+pub fn Expr.or(a: Expr<bool>, b: Expr<bool>) -> Expr<bool> { infix(a, " OR ", b, .Or, .Or) }
+
+/// The opposite condition.
+pub fn Expr.not(a: Expr<bool>) -> Expr<bool> {
+    let pieces: Vec<Piece> = [.Text("NOT (")]
+    add_all(mut pieces, a.pieces)
+    pieces.push(.Text(")"))
+    Expr<bool> { pieces, hold: .Compare }
+}
+
+/// Whether a column that may be missing is missing.
+pub fn Expr.is_null<T>(a: Expr<Option<T>>) -> Expr<bool> { postfix(a, " IS NULL") }
+
+/// Whether a column that may be missing is there.
+pub fn Expr.is_not_null<T>(a: Expr<Option<T>>) -> Expr<bool> { postfix(a, " IS NOT NULL") }
+
+/// A column that may be missing, taken as one that is there. Where it is missing, a comparison with it does not hold, and
+/// neither does the opposite. Do not return it as part of a result: a missing value then fails with `Decode`.
+pub fn Expr.known<T>(a: Expr<Option<T>>) -> Expr<T> { Expr<T> { pieces: a.pieces.clone(), hold: a.hold } }
+
+/// The same value, for a place that also takes a missing one.
+pub fn Expr.maybe<T>(a: Expr<T>) -> Expr<Option<T>> { Expr<Option<T>> { pieces: a.pieces.clone(), hold: a.hold } }
+
+/// The value, or `b` where it is missing.
+pub fn Expr.or_else<T: Plain, V: Operand<T>>(a: Expr<Option<T>>, b: V) -> Expr<T> {
+    let pieces: Vec<Piece> = [.Text("COALESCE(")]
+    add_all(mut pieces, a.pieces)
+    text(mut pieces, ", ")
+    add_all(mut pieces, b.expr().pieces)
+    text(mut pieces, ")")
+    Expr<T> { pieces, hold: .Atom }
+}
+
+/// Whether all of the conditions hold, which they do when there are none.
+pub fn all_of(xs: Vec<Expr<bool>>) -> Expr<bool> {
+    if xs.is_empty() { return Expr<bool> { pieces: [.Text("1 = 1")], hold: .Compare } }
+    let all = xs[0].clone()
+    for i in 1..xs.len() { all = all.and(xs[i]) }
+    all
+}
+
+/// Whether at least one of the conditions holds, which is not so when there are none.
+pub fn any_of(xs: Vec<Expr<bool>>) -> Expr<bool> {
+    if xs.is_empty() { return Expr<bool> { pieces: [.Text("1 = 0")], hold: .Compare } }
+    let all = xs[0].clone()
+    for i in 1..xs.len() { all = all.or(xs[i]) }
+    all
+}
+
+/// No value, for `set`: `p.nick.set(vein.null<str>())`.
+pub fn null<T>() -> Expr<Option<T>> { atom<Option<T>>(.Val(.Null)) }
+
+/// Whether the value is one of `xs`. Nothing is one of an empty list.
+pub fn Expr.in_list<T: Plain + Cell>(a: Expr<T>, xs: Vec<T>) -> Expr<bool> {
+    if xs.is_empty() { return Expr<bool> { pieces: [.Text("1 = 0")], hold: .Compare } }
+    let pieces: Vec<Piece> = []
+    add_held(mut pieces, a, .Atom)
+    for i in 0..xs.len() {
+        text(mut pieces, if i == 0 { " IN (" } else { ", " })
+        add_all(mut pieces, value(xs[i]).pieces)
+    }
+    text(mut pieces, ")")
+    Expr<bool> { pieces, hold: .Compare }
+}
+
+/// Whether the value is among the results of `q`.
+pub fn Expr.in_query<T: Plain>(a: Expr<T>, q: Query<T>) -> Expr<bool> {
+    let pieces: Vec<Piece> = []
+    add_held(mut pieces, a, .Atom)
+    text(mut pieces, " IN (")
+    add_all(mut pieces, whole(q))
+    text(mut pieces, ")")
+    Expr<bool> { pieces, hold: .Compare }
+}
+
+/// Whether the text is like `pattern`: `%` stands for any text and `_` for one character. SQLite takes `a` and `A` for the
+/// same here, PostgreSQL does not.
+pub fn Expr.like<V: Operand<str>>(a: Expr<str>, pattern: V) -> Expr<bool> { infix(a, " LIKE ", pattern.expr(), .Atom, .Compare) }
+
+/// Numbers that can be computed with.
+pub trait Number {
+    fn number() -> bool { true }
+}
+
+/// Whole numbers.
+pub trait Whole {
+    fn whole() -> bool { true }
+}
+
+priv fn compute<T>(a: Expr<T>, op: str, b: Expr<T>) -> Expr<T> {
+    let pieces: Vec<Piece> = [.Text("(")]
+    add_held(mut pieces, a, .Atom)
+    text(mut pieces, op)
+    add_held(mut pieces, b, .Atom)
+    text(mut pieces, ")")
+    Expr<T> { pieces, hold: .Atom }
+}
+
+pub fn Expr.plus<T: Number, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<T> { compute(a, " + ", b.expr()) }
+pub fn Expr.minus<T: Number, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<T> { compute(a, " - ", b.expr()) }
+pub fn Expr.times<T: Number, V: Operand<T>>(a: Expr<T>, b: V) -> Expr<T> { compute(a, " * ", b.expr()) }
+
+/// A place in the order of the rows.
+pub struct Order {
+    priv pieces: Vec<Piece>
+}
+
+/// From small to large. SQLite puts missing values first, PostgreSQL last, unless `nulls_first` or `nulls_last` says so.
+pub fn Expr.asc<T>(a: Expr<T>) -> Order { ordered(a, " ASC") }
+
+/// From large to small. SQLite puts missing values last, PostgreSQL first, unless `nulls_first` or `nulls_last` says so.
+pub fn Expr.desc<T>(a: Expr<T>) -> Order { ordered(a, " DESC") }
+
+priv fn ordered<T>(a: Expr<T>, how: str) -> Order {
+    let pieces = a.pieces.clone()
+    text(mut pieces, how)
+    Order { pieces }
+}
+
+pub fn Order.nulls_first(move o: Order) -> Order {
+    text(mut o.pieces, " NULLS FIRST")
+    o
+}
+
+pub fn Order.nulls_last(move o: Order) -> Order {
+    text(mut o.pieces, " NULLS LAST")
+    o
+}
+
+/// SQL written by hand, with values and expressions in it: `vein"length(${p.name})".typed<i64>()`.
+/// The text itself is not checked, and neither is the type you give it. Values still become bound parameters.
+pub struct Raw { priv pieces: Vec<Piece> }
+
+/// What builds a `vein"..."`.
+pub struct RawBuilder { priv pieces: Vec<Piece> }
+
+/// What can stand in the holes of a `vein"..."`: a value or an expression.
+pub trait Hole {
+    fn put(x: Self, mut b: RawBuilder)
+}
+
+impl<T> Hole for Expr<T> { fn put(x: Expr<T>, mut b: RawBuilder) { b.expr(x) } }
+
+/// Starts a `vein"..."`.
+@interpolator
+pub fn begin(_holes: u64, _bytes: u64) -> RawBuilder { RawBuilder { pieces: [] } }
+pub fn RawBuilder.lit(mut b: RawBuilder, s: str) { text(mut b.pieces, s) }
+pub fn RawBuilder.val<T: Hole>(mut b: RawBuilder, x: T) { Hole.put(x, mut b) }
+pub fn RawBuilder.expr<T>(mut b: RawBuilder, e: Expr<T>) { add_held(mut b.pieces, e, .Atom) }
+pub fn RawBuilder.finish(move b: RawBuilder) -> Raw { Raw { pieces: b.pieces.clone() } }
+
+/// The SQL as an expression whose value is a `T`.
+pub fn Raw.typed<T>(r: Raw) -> Expr<T> { Expr<T> { pieces: r.pieces.clone(), hold: .Or } }
+
+impl Hole for bool { fn put(x: bool, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for i8 { fn put(x: i8, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for i16 { fn put(x: i16, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for i32 { fn put(x: i32, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for i64 { fn put(x: i64, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for u8 { fn put(x: u8, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for u16 { fn put(x: u16, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for u32 { fn put(x: u32, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for u64 { fn put(x: u64, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for f32 { fn put(x: f32, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for f64 { fn put(x: f64, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for str { fn put(x: str, mut b: RawBuilder) { b.expr(value(x)) } }
+impl Hole for Vec<u8> { fn put(x: Vec<u8>, mut b: RawBuilder) { b.expr(value(x)) } }
+
+impl Number for i8 {}
+impl Number for i16 {}
+impl Number for i32 {}
+impl Number for i64 {}
+impl Number for u8 {}
+impl Number for u16 {}
+impl Number for u32 {}
+impl Number for u64 {}
+impl Number for f32 {}
+impl Number for f64 {}
+impl Whole for i8 {}
+impl Whole for i16 {}
+impl Whole for i32 {}
+impl Whole for i64 {}
+impl Whole for u8 {}
+impl Whole for u16 {}
+impl Whole for u32 {}
+impl Whole for u64 {}

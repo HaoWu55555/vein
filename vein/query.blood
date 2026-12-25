@@ -1,0 +1,365 @@
+/// Queries that know what they return, finished statements, and running them.
+namespace vein
+
+/// What combines two results.
+@derive(Copy, Eq, Show)
+priv enum SetOp { Union, UnionAll, Intersect, Except }
+
+/// How a statement is run.
+@derive(Copy, Eq, Show)
+priv enum Kind { Query, Returning, Exec }
+
+/// A query that gives rows of `R`.
+pub struct Query<R> {
+    priv list: Vec<Vec<Piece>>
+    priv names: Vec<str>
+    /// What comes after the list, or the whole of it for a combination and a change.
+    priv rest: Vec<Piece>
+    priv height: u64
+    priv distinct: bool
+    priv set: Option<SetOp>
+    priv order: Vec<Order>
+    priv limit: Option<Vec<Piece>>
+    priv offset: Option<Vec<Piece>>
+    priv kind: Kind
+}
+
+/// Everything but the order and the limits.
+priv fn core<R>(q: Query<R>) -> Vec<Piece> {
+    if q.list.is_empty() { return q.rest.clone() }
+    let all: Vec<Piece> = [.Text(if q.distinct { "SELECT DISTINCT " } else { "SELECT " })]
+    for i in 0..q.list.len() {
+        if i > 0 { text(mut all, ", ") }
+        add_all(mut all, q.list[i])
+    }
+    add_all(mut all, q.rest)
+    all
+}
+
+priv fn whole<R>(q: Query<R>) -> Vec<Piece> {
+    let all = core(q)
+    add_order(mut all, q.order)
+    add_window(mut all, q.limit, q.offset)
+    all
+}
+
+priv fn is_limited<R>(q: Query<R>) -> bool { q.limit is .Some(_) || q.offset is .Some(_) }
+
+/// No two rows of the result are equal. An order must then come from what the rows hold: see `sort_by`.
+pub fn Query.distinct<R>(move q: Query<R>) -> Query<R> {
+    if is_limited(q) || q.set is .Some(_) {
+        // The rows within the limit, and only then the different ones among them.
+        let names = q.names.clone()
+        let rest: Vec<Piece> = [.Text("SELECT DISTINCT * FROM (")]
+        add_all(mut rest, whole(q))
+        text(mut rest, ") AS \"u\"")
+        return Query<R> { list: [], names, rest, height: q.height, distinct: false, set: .Some(.Union), order: [], limit: .None, offset: .None, kind: .Query }
+    }
+    q.distinct = true
+    q
+}
+
+/// One side of a combination. A side with a limit or a combination inside needs a query around it: SQLite takes no parentheses there.
+priv fn side<R>(q: Query<R>, wrap: bool) -> Vec<Piece> {
+    if !wrap && !is_limited(q) { return core(q) }
+    let all: Vec<Piece> = [.Text("SELECT * FROM (")]
+    add_all(mut all, whole(q))
+    text(mut all, ") AS \"u\"")
+    all
+}
+
+priv fn combined<R>(a: Query<R>, op: SetOp, b: Query<R>) -> Query<R> {
+    let same = match a.set {
+        .Some(before) => before == op
+        .None => true
+    }
+    let rest = side(a, !same)
+    text(mut rest, match op {
+        .Union => " UNION "
+        .UnionAll => " UNION ALL "
+        .Intersect => " INTERSECT "
+        .Except => " EXCEPT "
+    })
+    add_all(mut rest, side(b, b.set is .Some(_)))
+    Query<R> { list: [], names: a.names.clone(), rest, height: std.num.max(a.height, b.height), distinct: false, set: .Some(op), order: [], limit: .None, offset: .None, kind: .Query }
+}
+
+/// The rows of both, each different row once.
+pub fn Query.union<R>(a: Query<R>, b: Query<R>) -> Query<R> { combined(a, .Union, b) }
+/// The rows of both, with all repetitions.
+pub fn Query.union_all<R>(a: Query<R>, b: Query<R>) -> Query<R> { combined(a, .UnionAll, b) }
+/// The rows that are in both, each once.
+pub fn Query.intersect<R>(a: Query<R>, b: Query<R>) -> Query<R> { combined(a, .Intersect, b) }
+/// The rows of `a` that are not in `b`, each once.
+pub fn Query.except<R>(a: Query<R>, b: Query<R>) -> Query<R> { combined(a, .Except, b) }
+
+/// Which way to sort.
+@derive(Copy, Eq, Show)
+pub enum Dir { Asc, Desc }
+
+/// Sorts the result by the field of `R` named `field`. The name may come from a user: only the names of the fields are
+/// accepted, and another fails with `Usage` when the query runs. Rows that are equal in it keep the order they had.
+/// It must come before the limit.
+pub fn Query.sort_by<R>(move q: Query<R>, field: str, dir: Dir) -> Query<R> {
+    let first: Vec<Piece> = [.Bad(.Usage)]
+    if !is_limited(q) {
+        for i in 0..q.names.len() {
+            if q.names[i] == field { first = [.Text("${i + 1}${if dir is .Desc { " DESC" } else { " ASC" }}")] }
+        }
+    }
+    let order: Vec<Order> = [Order { pieces: first }]
+    // Different rows have no order but that of what they hold.
+    if !q.distinct { for o in q.order { order.push(o.clone()) } }
+    q.order = order
+    q
+}
+
+/// Whether `R` has a field of this name, which `sort_by` accepts.
+pub fn Query.has_field<R>(q: Query<R>, name: str) -> bool { q.names.contains(name) }
+
+/// At most the first `n` rows. A second limit fails with `Usage`.
+pub fn Query.limit<R>(move q: Query<R>, n: u64) -> Query<R> {
+    q.limit = .Some(if q.limit is .None { number(n) } else { [.Bad(.Usage)] })
+    q
+}
+
+/// Without the first `n` rows. It must not follow another offset, which fails with `Usage`. With a limit, it comes first,
+/// wherever it is written.
+pub fn Query.offset<R>(move q: Query<R>, n: u64) -> Query<R> {
+    q.offset = .Some(if q.offset is .None { number(n) } else { [.Bad(.Usage)] })
+    q
+}
+
+/// A parameter of a finished statement.
+@derive(Eq, Show)
+priv enum Arg {
+    Val(sql.Val)
+    Slot { owner: str, index: u64 }
+    Bad(sql.Error)
+}
+
+@derive(Eq, Show)
+priv struct Finished {
+    /// Empty when the statement is only for PostgreSQL.
+    priv sqlite: str
+    priv postgres: str
+    priv args: Vec<Arg>
+    priv kind: Kind
+}
+
+/// A finished query without open parameters. As a `const`, its SQL is written when the program is built.
+@derive(Eq, Show)
+pub struct Ready<R> { priv done: Finished }
+
+/// A finished query that is given a `P` each time it runs.
+@derive(Eq, Show)
+pub struct Stmt<P, R> { priv done: Finished }
+
+/// A struct that a row of a result becomes: `@derive(vein.Row)` or `@derive(vein.Table)`. Single values are rows too.
+/// The cells come in the order of the fields. The derive also writes `T.of`, which takes an expression for each
+/// field and is what `map` wants.
+@deriver(
+    vein.derive_row,
+    outputs: ["default", "fn {T}.of"],
+    uses: [vein.Expr, vein.Picked, vein.internal.picked, vein.internal.pick, vein.internal.cell],
+)
+pub trait Row {
+    fn decode(r: sql.Record) -> Self fails { sql.Error }
+}
+
+/// The parameters of a query: `@derive(vein.Params)`.
+@deriver(
+    vein.derive_params,
+    outputs: ["default", "struct {T}.Slots", "fn {T}.slots"],
+    uses: [vein.Expr, vein.internal.slot, vein.internal.val],
+)
+pub trait Params {
+    fn owner() -> str
+    fn vals(p: Self) -> Vec<sql.Val> fails { sql.Error }
+}
+
+priv fn finish(all: Vec<Piece>, top: u64, kind: Kind) -> Finished {
+    let sqlite = ""
+    let postgres = ""
+    let args: Vec<Arg> = []
+    let only_postgres = false
+    // The outermost tables are `t0`, `t1` ...
+    for p in all {
+        let arg: Arg = match p {
+            .Val(v) => .Val(v.clone())
+            .Slot { owner, index } => .Slot { owner: owner.clone(), index }
+            .Bad(e) => .Bad(e)
+            // A column that was carried out of its query.
+            .Own { .. } | .Col { .. } => .Bad(.Usage)
+            .NotSqlite => {
+                only_postgres = true
+                continue
+            }
+            .Both { sqlite: a, postgres: b } => {
+                sqlite.push(a)
+                postgres.push(b)
+                continue
+            }
+            .Text(t) => {
+                sqlite.push(t)
+                postgres.push(t)
+                continue
+            }
+            .Ref { height, table, name } => {
+                let t = if height == top { "t$table.${quoted(name)}" } else { "s${height}_$table.${quoted(name)}" }
+                sqlite.push(t)
+                postgres.push(t)
+                continue
+            }
+            .Alias { height, table } => {
+                let t = if height == top { "t$table" } else { "s${height}_$table" }
+                sqlite.push(t)
+                postgres.push(t)
+                continue
+            }
+        }
+        args.push(arg)
+        sqlite.push("?")
+        postgres.push("$$${args.len()}")
+    }
+    if only_postgres { sqlite = "" }
+    Finished { sqlite, postgres, args, kind }
+}
+
+priv fn finished<R>(q: Query<R>) -> Finished { finish(whole(q), q.height, q.kind) }
+
+priv fn text_for(f: Finished, dialect: sql.Dialect) -> str fails { sql.Error } {
+    match dialect {
+        .Sqlite => if f.sqlite.is_empty() { fail sql.Error.Usage } else { f.sqlite.clone() }
+        .Postgres => f.postgres.clone()
+        _ => fail sql.Error.Usage
+    }
+}
+
+/// The SQL as `dialect` gets it. Only SQLite and PostgreSQL are there: another fails with `Usage`.
+pub fn Query.text<R>(q: Query<R>, dialect: sql.Dialect) -> str fails { sql.Error } { text_for(finished(q), dialect)? }
+/// The SQL as `dialect` gets it.
+pub fn Ready.text<R>(r: Ready<R>, dialect: sql.Dialect) -> str fails { sql.Error } { text_for(r.done, dialect)? }
+/// The SQL as `dialect` gets it.
+pub fn Stmt.text<P, R>(s: Stmt<P, R>, dialect: sql.Dialect) -> str fails { sql.Error } { text_for(s.done, dialect)? }
+
+/// Whether nothing is wrong with a statement and every parameter that it leaves open belongs to `owner`.
+priv fn only_slots_of(f: Finished, owner: str) -> bool {
+    for a in f.args {
+        match a {
+            .Slot { owner: o, .. } => if o != owner { return false }
+            .Bad(_) => return false
+            .Val(_) => {}
+        }
+    }
+    true
+}
+
+priv fn checked(move f: Finished, owner: str) -> Finished
+    requires only_slots_of(f, owner)
+{
+    f
+}
+
+/// Finishes a query without parameters, for a `const`. One with open parameters, or with something wrong in it, stops the
+/// program, or its build when it is a `const`.
+pub fn ready<R>(q: Query<R>) -> Ready<R> { Ready<R> { done: checked(finished(q), "") } }
+
+/// Finishes a query that needs the parameters `P`. A parameter of another struct in it stops the program, or its build
+/// when it is a `const`.
+pub fn stmt<P: Params, R>(q: Query<R>) -> Stmt<P, R> { Stmt<P, R> { done: checked(finished(q), P.owner()) } }
+
+/// The parameters for the database at hand. One that only PostgreSQL has fails on SQLite with `Usage`.
+priv fn params_here(f: Finished, given: Vec<sql.Val>) -> Vec<sql.Val> needs { sql.Db } fails { sql.Error } {
+    let out = params_of(f, given)?
+    if !(sql.Db.dialect() is .Postgres) { for v in out { if v is .Ext { .. } { fail sql.Error.Usage } } }
+    out
+}
+
+priv fn params_of(f: Finished, given: Vec<sql.Val>) -> Vec<sql.Val> fails { sql.Error } {
+    let out: Vec<sql.Val> = Vec.with_capacity(f.args.len())
+    for a in f.args {
+        out.push(match a {
+            .Val(v) => v.clone()
+            .Slot { index, .. } => {
+                // A query with open parameters was run without `vein.stmt`.
+                if index >= given.len() { fail sql.Error.Usage }
+                given[index].clone()
+            }
+            .Bad(e) => fail e
+        })
+    }
+    out
+}
+
+priv fn decoded<R: Row>(rows: sql.Rows) -> Vec<R> fails { sql.Error } {
+    let out: Vec<R> = Vec.with_capacity(rows.items.len())
+    for row in rows.items { out.push(R.decode(row)?) }
+    out
+}
+
+priv fn run<R: Row>(f: Finished, given: Vec<sql.Val>) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let params = params_here(f, given)?
+    let words = text_for(f, sql.Db.dialect())?
+    let kind: sql.BatchKind = if f.kind is .Returning { .Returning } else { .Query }
+    let .Rows { rows } = sql.Db.run(.Auto, kind, words, params, std.num.max(std.hash.wyhash(words, 0), 1))? else { fail sql.Error.Internal }
+    decoded<R>(rows)?
+}
+
+priv fn at_most_one<R>(move rows: Vec<R>) -> Option<R> fails { sql.Error } {
+    if rows.len() > 1 { fail sql.Error.Decode }
+    if rows.is_empty() { .None } else { .Some(rows.pop() catch { std.NotFound { .. } => fail sql.Error.Internal }) }
+}
+
+priv fn exactly_one<R>(move rows: Vec<R>) -> R fails { sql.Error } {
+    let .Some(x) = at_most_one(move rows)? else { fail sql.Error.NotFound }
+    x
+}
+
+/// All rows.
+pub fn Query.all<R: Row>(q: Query<R>) -> Vec<R> needs { sql.Db } fails { sql.Error } { run<R>(finished(q), [])? }
+/// The only row, or `.None`. More than one fails with `Decode`.
+pub fn Query.opt<R: Row>(q: Query<R>) -> Option<R> needs { sql.Db } fails { sql.Error } { at_most_one(q.all()?)? }
+/// The only row. None fails with `NotFound`, more than one with `Decode`.
+pub fn Query.one<R: Row>(q: Query<R>) -> R needs { sql.Db } fails { sql.Error } { exactly_one(q.all()?)? }
+
+/// All rows.
+pub fn Ready.all<R: Row>(r: Ready<R>) -> Vec<R> needs { sql.Db } fails { sql.Error } { run<R>(r.done, [])? }
+/// The only row, or `.None`. More than one fails with `Decode`.
+pub fn Ready.opt<R: Row>(r: Ready<R>) -> Option<R> needs { sql.Db } fails { sql.Error } { at_most_one(r.all()?)? }
+/// The only row. None fails with `NotFound`, more than one with `Decode`.
+pub fn Ready.one<R: Row>(r: Ready<R>) -> R needs { sql.Db } fails { sql.Error } { exactly_one(r.all()?)? }
+
+/// All rows, with the parameters `p`.
+pub fn Stmt.all<P: Params, R: Row>(s: Stmt<P, R>, p: P) -> Vec<R> needs { sql.Db } fails { sql.Error } { run<R>(s.done, p.vals()?)? }
+/// The only row, or `.None`. More than one fails with `Decode`.
+pub fn Stmt.opt<P: Params, R: Row>(s: Stmt<P, R>, p: P) -> Option<R> needs { sql.Db } fails { sql.Error } { at_most_one(s.all(p)?)? }
+/// The only row. None fails with `NotFound`, more than one with `Decode`.
+pub fn Stmt.one<P: Params, R: Row>(s: Stmt<P, R>, p: P) -> R needs { sql.Db } fails { sql.Error } { exactly_one(s.all(p)?)? }
+
+/// Referenced by what `@derive(vein.Params)` writes.
+pub fn vein.internal.slot<T>(owner: str, index: u64) -> Expr<T> { atom<T>(.Slot { owner: owner.clone(), index }) }
+
+/// Referenced by what `@derive(vein.Params)` writes.
+pub fn vein.internal.val<T: Cell>(x: T) -> sql.Val fails { sql.Error } { Cell.to_val(x)? }
+
+/// Referenced by what `@derive(vein.Row)` writes.
+pub fn vein.internal.cell<T: Cell>(r: sql.Record, i: u64) -> T fails { sql.Error } {
+    if i >= r.vals.len() { fail sql.Error.Decode }
+    Cell.from_val(r.vals[i])?
+}
+
+impl<T: Cell> Row for Option<T> { fn decode(r: sql.Record) -> Option<T> fails { sql.Error } { vein.internal.cell<Option<T>>(r, 0)? } }
+impl Row for bool { fn decode(r: sql.Record) -> bool fails { sql.Error } { vein.internal.cell<bool>(r, 0)? } }
+impl Row for i8 { fn decode(r: sql.Record) -> i8 fails { sql.Error } { vein.internal.cell<i8>(r, 0)? } }
+impl Row for i16 { fn decode(r: sql.Record) -> i16 fails { sql.Error } { vein.internal.cell<i16>(r, 0)? } }
+impl Row for i32 { fn decode(r: sql.Record) -> i32 fails { sql.Error } { vein.internal.cell<i32>(r, 0)? } }
+impl Row for i64 { fn decode(r: sql.Record) -> i64 fails { sql.Error } { vein.internal.cell<i64>(r, 0)? } }
+impl Row for u8 { fn decode(r: sql.Record) -> u8 fails { sql.Error } { vein.internal.cell<u8>(r, 0)? } }
+impl Row for u16 { fn decode(r: sql.Record) -> u16 fails { sql.Error } { vein.internal.cell<u16>(r, 0)? } }
+impl Row for u32 { fn decode(r: sql.Record) -> u32 fails { sql.Error } { vein.internal.cell<u32>(r, 0)? } }
+impl Row for u64 { fn decode(r: sql.Record) -> u64 fails { sql.Error } { vein.internal.cell<u64>(r, 0)? } }
+impl Row for f32 { fn decode(r: sql.Record) -> f32 fails { sql.Error } { vein.internal.cell<f32>(r, 0)? } }
+impl Row for f64 { fn decode(r: sql.Record) -> f64 fails { sql.Error } { vein.internal.cell<f64>(r, 0)? } }
+impl Row for str { fn decode(r: sql.Record) -> str fails { sql.Error } { vein.internal.cell<str>(r, 0)? } }
+impl Row for Vec<u8> { fn decode(r: sql.Record) -> Vec<u8> fails { sql.Error } { vein.internal.cell<Vec<u8>>(r, 0)? } }

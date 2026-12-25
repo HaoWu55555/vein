@@ -1,0 +1,158 @@
+/// The commands.
+namespace tasks
+
+const USAGE: str = """
+    tasks PORT setup
+    tasks PORT add TITLE [--owner NAME] [--due 2027-01-31] [--tag TAG]...
+    tasks PORT list [--owner NAME] [--state open|started|done] [--tag TAG] [--sort id|title|state|owner|due] [--desc] [--page N]
+    tasks PORT start ID...
+    tasks PORT done ID...
+    tasks PORT load
+    """
+
+enum Wrong {
+    Args(str)
+    Database(sql.Error)
+}
+
+/// Prints a line. If nobody can read it any more, says so where errors go.
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { e => std.sys.Stdio.eprintln("cannot print: ${std.text.show(e)}") } }
+
+/// The words after the command, and the options among them.
+struct Words { plain: Vec<str>, options: Vec<(str, str)> }
+
+fn words(args: Vec<str>) -> Words fails { Wrong } {
+    let out = Words { plain: [], options: [] }
+    let i: u64 = 2
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if !a.starts_with("--") {
+            out.plain.push(a)
+        } else if a == "--desc" {
+            out.options.push((a, ""))
+        } else {
+            if i >= args.len() { fail Wrong.Args("$a needs a value") }
+            out.options.push((a, args[i].clone()))
+            i += 1
+        }
+    }
+    out
+}
+
+fn date(s: str) -> std.time.Date fails { Wrong } { std.time.parse_date(s) catch { _ => fail Wrong.Args("$s is not a date such as 2027-01-31") } }
+
+fn state(s: str) -> State fails { Wrong } {
+    for x in vein.Enum.every<State>() { if vein.Enum.label(x) == s { return x } }
+    fail Wrong.Args("$s is not open, started or done")
+}
+
+fn ids(w: Words) -> Vec<i64> fails { Wrong } {
+    if w.plain.is_empty() { fail Wrong.Args("which tasks?") }
+    let out: Vec<i64> = []
+    for s in w.plain { out.push(std.num.parse_i64(s) catch { _ => fail Wrong.Args("$s is not a number") }) }
+    out
+}
+
+fn shown(d: Option<std.time.Date>) -> str {
+    match d {
+        .Some(x) => "$x"
+        .None => "-"
+    }
+}
+
+fn add_command(w: Words) needs { sql.Db, std.sys.Stdio } fails { Wrong } {
+    if w.plain.len() != 1 { fail Wrong.Args("add takes one title: put it in quotes") }
+    let owner: Option<str> = .None
+    let due: Option<std.time.Date> = .None
+    let tags: Vec<str> = []
+    for (name, value) in w.options {
+        match name {
+            "--owner" => { owner = .Some(value.clone()) }
+            "--due" => { due = .Some(date(value)?) }
+            "--tag" => tags.push(value.clone())
+            _ => fail Wrong.Args("add has no $name")
+        }
+    }
+    let id = add(w.plain[0], owner, due, tags) catch { e => fail Wrong.Database(e) }
+    say("task $id")
+}
+
+fn list_command(w: Words) needs { sql.Db, std.sys.Stdio } fails { Wrong } {
+    let f = Filter {}
+    for (name, value) in w.options {
+        match name {
+            "--owner" => { f.owner = .Some(value.clone()) }
+            "--state" => { f.state = .Some(state(value)?) }
+            "--tag" => { f.tag = .Some(value.clone()) }
+            "--sort" => {
+                if !can_sort_by(value) { fail Wrong.Args("the list cannot be sorted by $value") }
+                f.sort = value.clone()
+            }
+            "--desc" => { f.dir = .Desc }
+            "--page" => { f.page = std.num.parse_u64(value) catch { _ => fail Wrong.Args("$value is not a page") } }
+            _ => fail Wrong.Args("list has no $name")
+        }
+    }
+    let lines = list(f) catch { e => fail Wrong.Database(e) }
+    for l in lines { say("${l.id}  ${vein.Enum.label(l.state)}  ${l.title}  owner: ${l.owner ?? "-"}  due: ${shown(l.due)}  tags: ${std.text.join(l.tags.items, ", ")}") }
+}
+
+fn move_command(w: Words, to: State) needs { sql.Db, std.sys.Stdio } fails { Wrong } {
+    let which = ids(w)?
+    let count = move_all(which, to) catch { e => fail Wrong.Database(e) }
+    say("$count of ${which.len()} are ${vein.Enum.label(to)} now")
+}
+
+fn command(args: Vec<str>) needs { sql.Db, std.sys.Stdio } fails { Wrong } {
+    let w = words(args)?
+    match args[1] {
+        "setup" => setup() catch { e => fail Wrong.Database(e) }
+        "add" => add_command(w)?
+        "list" => list_command(w)?
+        "start" => move_command(w, .Started)?
+        "done" => move_command(w, .Done)?
+        "load" => for l in load() catch { e => fail Wrong.Database(e) } { say("${l.name}: ${l.tasks} to do, next due ${shown(l.next)}") }
+        _ => fail Wrong.Args("there is no command ${args[1]}\n$USAGE")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        let port = std.num.parse_u64(args[0]) ?? 0
+        if port == 0 || port > 65535 {
+            std.sys.Stdio.eprintln("${args[0]} is not a port")
+            return 2
+        }
+        let config = pg.Config { host: "127.0.0.1", port: port.to_u16(), user: "postgres", database: "postgres", sslmode: .Disable }
+        try {
+            provide { sql.pg.Open(sql.pg.PoolConfig.from_pg(config)) } {
+                try {
+                    command(args)?
+                    0
+                } catch {
+                    Wrong.Args(why) => {
+                        std.sys.Stdio.eprintln(why)
+                        2
+                    }
+                    Wrong.Database(e) => {
+                        let why = match sql.pg.Pg.last_server_error() {
+                            .Some(s) => s.message.clone()
+                            .None => std.text.show(e)
+                        }
+                        std.sys.Stdio.eprintln("the database refused: $why")
+                        1
+                    }
+                }
+            }
+        } catch { e => {
+            std.sys.Stdio.eprintln("no database on port $port: ${std.text.show(e)}")
+            1
+        } }
+    }
+}

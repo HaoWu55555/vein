@@ -1,0 +1,318 @@
+/// What `@derive(vein.Table)`, `@derive(vein.Row)` and `@derive(vein.Params)` write.
+namespace vein
+
+/// `name` on the struct is the table, `column` on a field is its column, and `auto` on a field says that the database fills
+/// it in for new rows.
+pub struct TableAttrs {
+    pub name: str = ""
+    pub column: str = ""
+    pub auto: bool = false
+}
+
+/// A table: a struct with a field for each column. The derive also writes
+/// `T.all()`, every row of the table, and `T.Cols`, its columns, whose `row()` chooses all of them, and for new rows
+/// `T.New`, without the columns that are marked `auto`, which `T.insert` and `T.insert_all` take and `x.as_new()` makes of a `T`.
+/// The table is named after the struct (`OrderLine` is `order_line`) unless `@vein.Table(name: "...")` says otherwise.
+@deriver(
+    vein.derive_table,
+    attrs: vein.TableAttrs,
+    outputs: ["default", "struct {T}.Cols", "fn {T}.all", "fn {T}.Cols.row", "impl vein.Cols for {T}.Cols", "impl vein.Row for {T}",
+        "impl vein.Lone for {T}.Cols", "struct {T}.New", "impl vein.Fresh for {T}.New", "fn {T}.insert", "fn {T}.insert_all", "fn {T}.as_new"],
+    uses: [
+        std.Vec, vein.Raw, vein.Insert, vein.Lone, vein.Fresh, vein.internal.insert, vein.internal.fresh
+        vein.Expr, vein.Select, vein.Picked, vein.Cols, vein.Row
+        vein.internal.from_table, vein.internal.col, vein.internal.picked, vein.internal.pick, vein.internal.cell, vein.internal.name
+    ],
+)
+pub trait Table {
+    fn table_name() -> str
+}
+
+priv fn no(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
+
+/// The name and the fields of the struct that is derived for.
+priv fn shape_of(s: std.meta.Schema, what: str) -> (str, Vec<std.meta.Field>) fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    if info.type_args.len() != 0 { fail no("", "$what cannot be derived for a generic struct") }
+    let fields: Vec<std.meta.Field> = match info.shape {
+        std.meta.DefShape.Struct { linear: false, fields } => fields
+        _ => fail no("", "$what can only be derived for a struct that is not linear")
+    }
+    if fields.is_empty() { fail no("", "$what needs a struct with at least one field") }
+    if std.meta.is_positional(fields.view_of()) { fail no("", "$what needs a struct with named fields") }
+    for f in fields {
+        if f.refined is .Some(_) { fail no(f.name, "$what does not take refined fields") }
+    }
+    (info.name.clone(), fields)
+}
+
+/// `OrderLine` is `order_line`, and `HTTPLog` is `http_log`.
+priv fn snake(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = name.len()
+    for i in 0..n {
+        let c = name.byte(i)
+        let upper = c >= 'A' && c <= 'Z'
+        if upper && i > 0 {
+            let before = name.byte(i - 1)
+            let after_is_small = i + 1 < n && name.byte(i + 1) >= 'a' && name.byte(i + 1) <= 'z'
+            if before != '_' && (!(before >= 'A' && before <= 'Z') || after_is_small) { out.push_byte('_') }
+        }
+        out.push_byte(if upper { c + 32 } else { c })
+    }
+    out.to_str() ?? name.clone()
+}
+
+/// Names go between quotes, so nearly all are fine. PostgreSQL cuts them after 63 bytes.
+priv fn check_name(field: str, name: str) fails { std.meta.Refused } {
+    if name.is_empty() { fail no(field, "a name in SQL cannot be empty") }
+    if name.len() > 63 { fail no(field, "`$name` is longer than the 63 bytes that PostgreSQL keeps of a name") }
+    for i in 0..name.len() {
+        if name.byte(i) < ' ' { fail no(field, "a name in SQL cannot have control characters") }
+    }
+}
+
+priv fn param(name: str, ty: std.meta.Ty) -> std.meta.ParamSig {
+    std.meta.ParamSig { name: name.clone(), ty, convention: std.meta.Convention.Read, attrs: [], refined: .None }
+}
+
+priv fn function(name: str, params: Vec<std.meta.ParamSig>, return_type: std.meta.Ty, body: std.meta.Expr) -> std.meta.Item {
+    std.meta.Item.Fn { name: name.clone(), params: params.clone(), return_type, needs: [], overflow: std.meta.OverflowMode.Default, body }
+}
+
+priv fn method(name: str, body: std.meta.Expr) -> std.meta.ImplFn {
+    std.meta.ImplFn { name: name.clone(), overflow: std.meta.OverflowMode.Default, body }
+}
+
+priv fn named(mut b: std.meta.Builder, def: std.meta.Def, args: Vec<std.meta.Ty>) -> std.meta.Ty {
+    std.meta.push_ty(mut b, std.meta.TyNode.Named { def, args: args.clone() })
+}
+
+/// `decode`: each cell into its field.
+priv fn decode_fn(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>) -> std.meta.ImplFn fails { std.meta.Refused } {
+    let cell = std.meta.declared_use(s, "vein.internal.cell")?
+    let r = std.meta.param(mut b, 0)
+    let inits: Vec<std.meta.FieldInit> = []
+    for i in 0..fields.len() {
+        let at = std.meta.u64_lit(mut b, i)
+        let got: std.meta.Expr = quote { $cell::<$(fields[i].ty)>($r, $at) }
+        inits.push(std.meta.FieldInit { name: fields[i].name.clone(), value: quote { $got? } })
+    }
+    method("decode", std.meta.quote_record(mut b, s.target, inits))
+}
+
+/// A `Picked` of `target` with the expressions `exprs`, whose types are those of `fields`.
+priv fn picked_of(mut b: std.meta.Builder, s: std.meta.Schema, target: std.meta.Ty, fields: Vec<std.meta.Field>, exprs: Vec<std.meta.Expr>) -> std.meta.Expr fails { std.meta.Refused } {
+    let none = std.meta.declared_use(s, "vein.internal.picked")?
+    let pick = std.meta.declared_use(s, "vein.internal.pick")?
+    let all: std.meta.Expr = quote { $none::<$(target)>() }
+    for i in 0..fields.len() {
+        let e = exprs[i]
+        all = quote { $pick::<$(target), $(fields[i].ty)>($all, $(fields[i].name), $e) }
+    }
+    all
+}
+
+priv fn table_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let (name, fields) = shape_of(s, "vein.Table")?
+    let head = std.meta.def_attrs(s, s.target)
+    if std.meta.has_attr(head, "column")? { fail no("", "`column` belongs on a field") }
+    if std.meta.has_attr(head, "auto")? { fail no("", "`auto` belongs on a field") }
+    let table = if std.meta.has_attr(head, "name")? { std.meta.attr_str(head, "name", "")? } else { snake(name) }
+    check_name("", table)?
+    let columns: Vec<str> = []
+    for f in fields {
+        if std.meta.has_attr(f.attrs, "name")? { fail no(f.name, "`name` belongs on the struct; a field takes `column`") }
+        let c = if std.meta.has_attr(f.attrs, "column")? { std.meta.attr_str(f.attrs, "column", "")? } else { f.name.clone() }
+        check_name(f.name, c)?
+        if columns.contains(c) { fail no(f.name, "two fields are the column `$c`") }
+        columns.push(c)
+    }
+    let expr = std.meta.declared_use(s, "vein.Expr")?
+    let col = std.meta.declared_use(s, "vein.internal.col")?
+    let from_table = std.meta.declared_use(s, "vein.internal.from_table")?
+    let b = std.meta.builder(s)
+    let target = named(mut b, s.target, [])
+    let cols_ty = std.meta.push_ty(mut b, std.meta.TyNode.Emitted { item: 0 })
+    let cols_def = std.meta.emitted_def(0)
+    let p0 = std.meta.param(mut b, 0)
+    let struct_fields: Vec<std.meta.StructField> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    let own: Vec<std.meta.Expr> = []
+    let name_of = std.meta.declared_use(s, "vein.internal.name")?
+    let list: Vec<std.meta.Expr> = []
+    let new_ty = std.meta.push_ty(mut b, std.meta.TyNode.Emitted { item: 6 })
+    let new_def = std.meta.emitted_def(6)
+    let fresh = std.meta.declared_use(s, "vein.internal.fresh")?
+    let new_fields: Vec<std.meta.StructField> = []
+    let new_inits: Vec<std.meta.FieldInit> = []
+    let new_names: Vec<std.meta.Expr> = []
+    let new_values: Vec<std.meta.Expr> = []
+    for i in 0..fields.len() {
+        let f = fields[i].clone()
+        let c = columns[i].clone()
+        struct_fields.push(std.meta.StructField { name: f.name.clone(), ty: named(mut b, expr, [f.ty]) })
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $col::<$(f.ty)>($p0, $c) } })
+        own.push(quote { $p0.$(f.name) })
+        list.push(quote { $name_of($p0, $c) })
+        if std.meta.attr_bool(f.attrs, "auto")? { continue }
+        new_fields.push(std.meta.StructField { name: f.name.clone(), ty: f.ty })
+        new_inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $p0.$(f.name).clone() } })
+        new_names.push(std.meta.str_lit(mut b, c))
+        let mine: std.meta.Expr = quote { $p0.$(f.name) }
+        new_values.push(quote { $fresh::<$(f.ty)>($mine) })
+    }
+    if new_fields.is_empty() { fail no("", "at least one column must not be `auto`") }
+    let vec_def = std.meta.declared_use(s, "std.Vec")?
+    let insert = std.meta.declared_use(s, "vein.internal.insert")?
+    let insert_ty = named(mut b, std.meta.declared_use(s, "vein.Insert")?, [cols_ty])
+    let one_new: std.meta.Expr = quote { $insert::<$(cols_ty), $(new_ty)>($table, [$p0.clone()]) }
+    let all_new: std.meta.Expr = quote { $insert::<$(cols_ty), $(new_ty)>($table, $p0) }
+    let as_new: std.meta.Expr = quote { $new_def { ..$new_inits } }
+    let at: std.meta.Expr = quote { $cols_def { ..$inits } }
+    let every: std.meta.Expr = quote { $from_table::<$(cols_ty)>($table) }
+    let row = picked_of(mut b, s, target, fields, own)?
+    let decode = decode_fn(mut b, s, fields)?
+    let select_ty = named(mut b, std.meta.declared_use(s, "vein.Select")?, [cols_ty])
+    let picked_ty = named(mut b, std.meta.declared_use(s, "vein.Picked")?, [target])
+    let items: Vec<std.meta.Item> = [
+        std.meta.Item.Struct { name: "$name.Cols", fields: struct_fields }
+        function("$name.all", [], select_ty, every)
+        function("$name.Cols.row", [param("c", cols_ty)], picked_ty, row)
+        std.meta.Item.Impl { trait_def: s.trait_def, self_type: target, fns: [method("table_name", std.meta.str_lit(mut b, table))] }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Cols")?, self_type: cols_ty, fns: [method("at", at), method("width", std.meta.u64_lit(mut b, 1)), method("names", quote { [..$list] })] }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Row")?, self_type: target, fns: [decode] }
+        std.meta.Item.Struct { name: "$name.New", fields: new_fields }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Lone")?, self_type: cols_ty, fns: [method("table", std.meta.str_lit(mut b, table))] }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Fresh")?, self_type: new_ty, fns: [method("columns", quote { [..$new_names] }), method("values", quote { [..$new_values] })] }
+        function("$name.insert", [param("x", new_ty)], insert_ty, one_new)
+        function("$name.insert_all", [param("xs", named(mut b, vec_def, [new_ty]))], insert_ty, all_new)
+        function("$name.as_new", [param("x", target)], new_ty, as_new)
+    ]
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items }
+}
+
+priv fn row_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let (name, fields) = shape_of(s, "vein.Row")?
+    let expr = std.meta.declared_use(s, "vein.Expr")?
+    let b = std.meta.builder(s)
+    let target = named(mut b, s.target, [])
+    let params: Vec<std.meta.ParamSig> = []
+    let given: Vec<std.meta.Expr> = []
+    for i in 0..fields.len() {
+        params.push(param(fields[i].name, named(mut b, expr, [fields[i].ty])))
+        given.push(std.meta.param(mut b, i.to_u32()))
+    }
+    let of = picked_of(mut b, s, target, fields, given)?
+    let decode = decode_fn(mut b, s, fields)?
+    let picked_ty = named(mut b, std.meta.declared_use(s, "vein.Picked")?, [target])
+    let items: Vec<std.meta.Item> = [
+        function("$name.of", params, picked_ty, of)
+        std.meta.Item.Impl { trait_def: s.trait_def, self_type: target, fns: [decode] }
+    ]
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items }
+}
+
+priv fn params_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let (name, fields) = shape_of(s, "vein.Params")?
+    let owner = std.meta.def_info(s, s.target).path.clone()
+    let expr = std.meta.declared_use(s, "vein.Expr")?
+    let slot = std.meta.declared_use(s, "vein.internal.slot")?
+    let val = std.meta.declared_use(s, "vein.internal.val")?
+    let b = std.meta.builder(s)
+    let target = named(mut b, s.target, [])
+    let slots_ty = std.meta.push_ty(mut b, std.meta.TyNode.Emitted { item: 0 })
+    let slots_def = std.meta.emitted_def(0)
+    let p0 = std.meta.param(mut b, 0)
+    let struct_fields: Vec<std.meta.StructField> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    let vals: Vec<std.meta.Expr> = []
+    for i in 0..fields.len() {
+        let f = fields[i].clone()
+        let at = std.meta.u64_lit(mut b, i)
+        struct_fields.push(std.meta.StructField { name: f.name.clone(), ty: named(mut b, expr, [f.ty]) })
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $slot::<$(f.ty)>($owner, $at) } })
+        let mine: std.meta.Expr = quote { $p0.$(f.name) }
+        let made: std.meta.Expr = quote { $val::<$(f.ty)>($mine) }
+        vals.push(quote { $made? })
+    }
+    let slots: std.meta.Expr = quote { $slots_def { ..$inits } }
+    let list: std.meta.Expr = quote { [..$vals] }
+    let items: Vec<std.meta.Item> = [
+        std.meta.Item.Struct { name: "$name.Slots", fields: struct_fields }
+        function("$name.slots", [], slots_ty, slots)
+        std.meta.Item.Impl { trait_def: s.trait_def, self_type: target, fns: [method("owner", std.meta.str_lit(mut b, owner)), method("vals", list)] }
+    ]
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items }
+}
+
+priv fn enum_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    if info.type_args.len() != 0 { fail no("", "vein.Enum cannot be derived for a generic enum") }
+    let variants: Vec<std.meta.Variant> = match info.shape {
+        std.meta.DefShape.Enum { linear: false, variants } => variants
+        _ => fail no("", "vein.Enum can only be derived for an enum")
+    }
+    let b = std.meta.builder(s)
+    let target = named(mut b, s.target, [])
+    let p0 = std.meta.param(mut b, 0)
+    let arms: Vec<std.meta.MatchArm> = []
+    let every: Vec<std.meta.Expr> = []
+    let labels: Vec<str> = []
+    for v in variants {
+        if !v.fields.is_empty() { fail no(v.name, "a value in the database has no fields") }
+        let label = if std.meta.has_attr(v.attrs, "label")? { std.meta.attr_str(v.attrs, "label", "")? } else { snake(v.name) }
+        check_name(v.name, label)?
+        if labels.contains(label) { fail no(v.name, "two variants are `$label`") }
+        labels.push(label.clone())
+        let pat = std.meta.push_pat(mut b, std.meta.PatNode.Variant { ty: s.target, variant: v.name.clone(), fields: [] })
+        let words = std.meta.str_lit(mut b, label)
+        arms.push(std.meta.arm(mut b, pat, words))
+        every.push(quote { $(s.target).$(v.name) {} })
+    }
+    let text_val = std.meta.declared_use(s, "vein.internal.text_val")?
+    let enum_of = std.meta.declared_use(s, "vein.internal.enum_of")?
+    let label_of = std.meta.declared_use(s, "vein.internal.label_of")?
+    let cell = std.meta.declared_use(s, "vein.internal.cell")?
+    let put = std.meta.declared_use(s, "vein.internal.put_value")?
+    let p1 = std.meta.param(mut b, 1)
+    let some_text = std.meta.declared_use(s, "vein.internal.some_text")?
+    let enum_trait = s.trait_def
+    let words: std.meta.Expr = quote { $enum_trait.label($p0) }
+    let from_cell: std.meta.Expr = quote { $cell::<$(target)>($p0, 0) }
+    let from_val: std.meta.Expr = quote { $enum_of::<$(target)>($p0) }
+    let from_label: std.meta.Expr = quote { $label_of::<$(target)>($p0) }
+    let items: Vec<std.meta.Item> = [
+        std.meta.Item.Impl { trait_def: s.trait_def, self_type: target, fns: [method("label", quote { match $p0 { ..$arms } }), method("every", quote { [..$every] })] }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Cell")?, self_type: target, fns: [method("to_val", quote { $text_val($words) }), method("from_val", quote { $from_val? })] }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Plain")?, self_type: target, fns: [] }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Row")?, self_type: target, fns: [method("decode", quote { $from_cell? })] }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Element")?, self_type: target, fns: [method("write", quote { $some_text($words) }), method("read", quote { $from_label? })] }
+        std.meta.Item.Impl { trait_def: std.meta.declared_use(s, "vein.Hole")?, self_type: target, fns: [method("put", quote { $put($p0, mut $p1) })] }
+    ]
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items }
+}
+
+/// Runs in the compiler for `@derive(vein.Enum)`.
+@budget(max_steps: 500000)
+pub fn derive_enum(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { enum_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+/// Runs in the compiler for `@derive(vein.Table)`.
+@budget(max_steps: 500000)
+pub fn derive_table(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { table_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+/// Runs in the compiler for `@derive(vein.Row)`.
+@budget(max_steps: 500000)
+pub fn derive_row(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { row_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+
+/// Runs in the compiler for `@derive(vein.Params)`.
+@budget(max_steps: 500000)
+pub fn derive_params(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { params_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}

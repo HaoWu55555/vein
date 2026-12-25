@@ -1,0 +1,6 @@
+namespace vein
+
+test "names of structs as names of tables" {
+    assert snake("OrderLine") == "order_line" && snake("HTTPLog") == "http_log" && snake("a_B") == "a_b"
+    assert snake("Person") == "person" && snake("V2Row") == "v2_row"
+}

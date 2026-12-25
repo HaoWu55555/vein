@@ -1,0 +1,45 @@
+/// Filters and an order that are only known while the program runs.
+namespace live
+
+@derive(vein.Row, Eq, Show)
+pub struct Offer { pub name: str, pub price: f64, pub left: i32 }
+
+/// What somebody typed into a search form.
+struct Form { name: Option<str>, most: Option<f64>, on_sale: Option<bool>, sort: str, dir: vein.Dir, page: u64 }
+
+fn offers(f: Form) -> vein.Query<Offer> {
+    Item.all()
+        .where_some(f.name) { i, n => i.name.like("%$n%") }
+        .where_some(f.most) { i, p => i.price.le(p) }
+        .where_some(f.on_sale) { i, yes => i.on_sale.eq(yes) }
+        .sort({ i => [i.id.asc()] })
+        .map({ i => Offer.of(i.name, i.price, i.stock) })
+        .sort_by(f.sort, f.dir)
+        .offset(f.page * 2).limit(2)
+}
+
+fn names(f: Form) -> Vec<str> needs { sql.Db } fails { sql.Error } { offers(f).all()?.map { o => o.name.clone() } }
+
+pub fn choices() needs { sql.Db } fails { sql.Error } {
+    Item.all().delete().run()?
+    let new: Vec<Item.New> = []
+    for (name, price, stock) in [("red pen", 2.0f64, 5i32), ("blue pen", 1.0f64, 5i32), ("cup", 3.0f64, 1i32), ("pencil", 0.5f64, 9i32)] {
+        new.push(Item.New { name: name.clone(), stock, note: .None, price, on_sale: price < 2.5 })
+    }
+    assert Item.insert_all(new).run()? == 4
+    let all = Form { name: .None, most: .None, on_sale: .None, sort: "price", dir: .Asc, page: 0 }
+    assert names(all)? == ["pencil", "blue pen"]
+    assert names(Form { page: 1, ..all.clone() })? == ["red pen", "cup"]
+    assert names(Form { dir: .Desc, ..all.clone() })? == ["cup", "red pen"]
+    // Equal ones keep the order of the query.
+    assert names(Form { sort: "left", dir: .Asc, ..all.clone() })? == ["cup", "red pen"]
+    assert names(Form { name: .Some("pen"), most: .Some(1.0), ..all.clone() })? == ["pencil", "blue pen"]
+    assert names(Form { name: .Some("pen"), on_sale: .Some(false), ..all.clone() })?.is_empty()
+    assert names(Form { name: .Some("' OR 1=1 --"), ..all.clone() })?.is_empty()
+    // Only the fields of the result can be sorted by, whatever somebody sends.
+    for bad in ["", "id", "stock", "price; DROP TABLE item", "price DESC", "1", "Price"] {
+        let refused = try names(Form { sort: bad.clone(), ..all.clone() })
+        assert refused is .Err(.Usage)
+    }
+    assert Item.all().count().one()? == 4
+}

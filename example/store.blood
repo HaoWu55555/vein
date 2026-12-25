@@ -1,0 +1,112 @@
+/// The tables and every query of the app.
+namespace tasks
+
+@derive(vein.Enum, Copy, Eq, Show)
+pub enum State { Open, Started, Done }
+
+@derive(vein.Table)
+pub struct Person { @vein.Table(auto: true) pub id: i64, pub name: str }
+
+@derive(vein.Table)
+pub struct Task {
+    @vein.Table(auto: true) pub id: i64
+    pub title: str
+    pub state: State
+    pub owner_id: Option<i64>
+    pub due: Option<std.time.Date>
+    pub tags: vein.Array<str>
+    @vein.Table(auto: true) pub made: std.time.Timestamp
+}
+
+/// A line of the list. Its fields are what the list can be sorted by.
+@derive(vein.Row)
+pub struct Line { pub id: i64, pub title: str, pub state: State, pub owner: Option<str>, pub due: Option<std.time.Date>, pub tags: vein.Array<str> }
+
+@derive(vein.Row)
+pub struct Load { pub name: str, pub tasks: i64, pub next: Option<std.time.Date> }
+
+@derive(vein.Params, Copy)
+pub struct Move { pub id: i64, pub to: State }
+
+/// What the list shows: every part can be left out.
+pub struct Filter {
+    pub owner: Option<str> = .None
+    pub state: Option<State> = .None
+    pub tag: Option<str> = .None
+    pub sort: str = "id"
+    pub dir: vein.Dir = .Asc
+    pub page: u64 = 0
+}
+
+pub const PAGE: u64 = 10
+
+pub fn setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TYPE state AS ENUM ('open', 'started', 'done');
+        CREATE TABLE person(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL UNIQUE);
+        CREATE TABLE task(
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, title text NOT NULL, state state NOT NULL,
+            owner_id bigint REFERENCES person(id), due date, tags text[] NOT NULL, made timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX task_owner ON task(owner_id);
+        """)?
+}
+
+/// The person called `name`, who is added if new.
+fn person(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    Person.insert(Person.New { name: name.clone() })
+        .or_update({ move p => p.name }) { old, new => [old.name.set(new.name)] }
+        .returning_only({ move p => p.id })
+        .one()?
+}
+
+/// Adds a task and its owner, both or neither, and gives its number.
+pub fn add(title: str, owner: Option<str>, due: Option<std.time.Date>, tags: Vec<str>) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx { t => provide { sql.InTx(t.id()) } {
+        let owner_id: Option<i64> = match owner {
+            .Some(name) => .Some(person(name)?)
+            .None => .None
+        }
+        Task.insert(Task.New { title: title.clone(), state: .Open, owner_id, due, tags: vein.array(tags.clone()) }).returning_only({ move t => t.id }).one()?
+    } }?
+}
+
+/// This one is put together while the program runs, from what is asked for.
+fn lines(f: Filter) -> vein.Query<Line> {
+    Task.all()
+        .left_join(Person.all()) { t, p => p.id.eq(t.owner_id.known()) }
+        .where_some(f.owner) { x, name => x.1.get({ move p => p.name }).known().eq(name) }
+        .where_some(f.state) { x, state => x.0.state.eq(vein.value(state)) }
+        .where_some(f.tag) { x, tag => x.0.tags.has(tag) }
+        .sort({ x => [x.0.id.asc()] })
+        .map({ x => Line.of(x.0.id, x.0.title, x.0.state, x.1.get { move p => p.name }, x.0.due, x.0.tags) })
+        .sort_by(f.sort, f.dir)
+        .offset(f.page * PAGE).limit(PAGE)
+}
+
+pub fn can_sort_by(name: str) -> bool { lines(Filter {}).has_field(name) }
+
+pub fn list(f: Filter) -> Vec<Line> needs { sql.Db } fails { sql.Error } { lines(f).all()? }
+
+// These two never change, so their SQL is written when the program is built.
+const MOVE: vein.Stmt<Move, vein.Done> = vein.stmt(move_task(Move.slots()))
+const LOADS: vein.Ready<Load> = vein.ready(loads())
+
+fn move_task(m: Move.Slots) -> vein.Query<vein.Done> {
+    Task.all().where({ t => t.id.eq(m.id) }).update({ t => [t.state.set(m.to)] }).done()
+}
+
+fn loads() -> vein.Query<Load> {
+    let left = Task.all().where { t => t.state.ne(vein.value(State.Done)) }
+    Person.all()
+        .left_join(left) { p, t => t.owner_id.known().eq(p.id) }
+        .group({ move x => x.0.name })
+        .sort({ name, g => [g.count_of({ move x => x.1.get { move t => t.id } }).desc(), name.asc()] })
+        .map { name, g => Load.of(name, g.count_of { move x => x.1.get { move t => t.id } }, g.min { move x => x.1.flat { move t => t.due } }) }
+}
+
+/// Moves all of them, or none if something goes wrong, and gives how many there were.
+pub fn move_all(ids: Vec<i64>, to: State) -> u64 needs { sql.Db } fails { sql.Error } { MOVE.run_each(ids.map { id => Move { id, to } })? }
+
+/// How much everybody has to do.
+pub fn load() -> Vec<Load> needs { sql.Db } fails { sql.Error } { LOADS.all()? }

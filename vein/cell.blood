@@ -1,0 +1,71 @@
+/// What a column can hold.
+namespace vein
+
+/// A type of column: implement it for your own types, or derive `vein.Enum`. To compare a column with a value of such a
+/// type, write `vein.value(x)`, and add `impl vein.Plain for T {}` if equal values are equal in the database.
+pub trait Cell {
+    fn to_val(x: Self) -> sql.Val fails { sql.Error }
+    fn from_val(v: sql.Val) -> Self fails { sql.Error }
+}
+
+impl<T: Cell> Cell for Option<T> {
+    fn to_val(x: Option<T>) -> sql.Val fails { sql.Error } {
+        match x {
+            .Some(y) => Cell.to_val(y)?
+            .None => .Null
+        }
+    }
+    fn from_val(v: sql.Val) -> Option<T> fails { sql.Error } { if v is .Null { .None } else { .Some(T.from_val(v)?) } }
+}
+impl Cell for bool {
+    fn to_val(x: bool) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> bool fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for i8 {
+    fn to_val(x: i8) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> i8 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for i16 {
+    fn to_val(x: i16) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> i16 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for i32 {
+    fn to_val(x: i32) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> i32 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for i64 {
+    fn to_val(x: i64) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> i64 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for u8 {
+    fn to_val(x: u8) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> u8 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for u16 {
+    fn to_val(x: u16) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> u16 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for u32 {
+    fn to_val(x: u32) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> u32 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for u64 {
+    fn to_val(x: u64) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> u64 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for f32 {
+    fn to_val(x: f32) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> f32 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for f64 {
+    fn to_val(x: f64) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> f64 fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for str {
+    fn to_val(x: str) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> str fails { sql.Error } { sql.FromVal.from_val(v)? }
+}
+impl Cell for Vec<u8> {
+    fn to_val(x: Vec<u8>) -> sql.Val fails { sql.Error } { sql.ToVal.to_val(x)? }
+    fn from_val(v: sql.Val) -> Vec<u8> fails { sql.Error } { sql.FromVal.from_val(v)? }
+}

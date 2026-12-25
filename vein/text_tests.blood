@@ -1,0 +1,178 @@
+/// The SQL of each kind of query, letter by letter.
+namespace vein.text_tests
+
+@derive(vein.Table)
+pub struct Person { pub id: i64, pub name: str, pub age: i64, pub nick: Option<str> }
+
+@derive(vein.Table)
+pub struct Pet { pub id: i64, pub owner_id: i64, pub name: str }
+
+@derive(vein.Table)
+@vein.Table(name: "Order \"x\"")
+pub struct OrderLine { pub id: i64, @vein.Table(column: "select") pub pet: i64 }
+
+@derive(vein.Row)
+pub struct Owned { pub owner: str, pub pet: str }
+
+@derive(vein.Params)
+pub struct ByName { pub name: str, pub age: i64 }
+
+fn adults() -> vein.Select<Person.Cols> { Person.all().where { p => p.age.ge(18i64) } }
+fn owners() -> vein.Query<Owned> {
+    adults().join(Pet.all()) { p, t => t.owner_id.eq(p.id) }.map { x => Owned.of(x.0.name, x.1.name) }
+}
+fn by_name(s: ByName.Slots) -> vein.Query<Person> {
+    Person.all().where { p => p.name.eq(s.name).and(p.age.lt(s.age)) }.map { p => p.row() }
+}
+
+const OWNERS: vein.Ready<Owned> = vein.ready(owners())
+const BY_NAME: vein.Stmt<ByName, Person> = vein.stmt(by_name(ByName.slots()))
+
+const PERSON: str = "SELECT t0.\"id\", t0.\"name\", t0.\"age\", t0.\"nick\" FROM \"person\" AS t0"
+
+test "a constant query is the same as one made while running" {
+    assert OWNERS == vein.ready(owners())
+    assert OWNERS.text(.Postgres)? == "SELECT t0.\"name\", t1.\"name\" FROM \"person\" AS t0 JOIN \"pet\" AS t1 ON t1.\"owner_id\" = t0.\"id\" WHERE t0.\"age\" >= $$1"
+}
+
+test "parameters are numbered for PostgreSQL and question marks for SQLite" {
+    assert BY_NAME.text(.Sqlite)? == "$PERSON WHERE t0.\"name\" = ? AND t0.\"age\" < ?"
+    assert BY_NAME.text(.Postgres)? == "$PERSON WHERE t0.\"name\" = $$1 AND t0.\"age\" < $$2"
+}
+
+test "names from attributes, with quotes and reserved words" {
+    assert OrderLine.all().where { o => o.pet.eq(1i64) }.map { o => o.row() }.text(.Sqlite)? == "SELECT t0.\"id\", t0.\"select\" FROM \"Order \"\"x\"\"\" AS t0 WHERE t0.\"select\" = ?"
+}
+
+fn where_text(f: Person.Cols -> vein.Expr<bool>) -> str fails { sql.Error } {
+    let all = Person.all().where(f).map({ p => p.row() }).text(.Sqlite)?
+    all[PERSON.len() + 7..].clone()
+}
+
+test "parentheses only where they are needed" {
+    assert where_text({ p => p.id.eq(1i64).or(p.id.eq(2i64)).and(p.age.gt(3i64)) })? == "(t0.\"id\" = ? OR t0.\"id\" = ?) AND t0.\"age\" > ?"
+    assert where_text({ p => p.id.eq(1i64).or(p.id.eq(2i64).and(p.age.gt(3i64))) })? == "t0.\"id\" = ? OR t0.\"id\" = ? AND t0.\"age\" > ?"
+    assert where_text({ p => p.id.eq(1i64).eq(true) })? == "(t0.\"id\" = ?) = ?"
+    assert where_text({ p => p.nick.is_null().not() })? == "NOT (t0.\"nick\" IS NULL)"
+}
+
+test "an OR in one of several conditions keeps its parentheses" {
+    let q = Person.all().where({ p => p.id.eq(1i64).or(p.id.eq(2i64)) }).where({ p => p.nick.is_not_null() })
+    assert q.map({ p => p.row() }).text(.Sqlite)? == "$PERSON WHERE (t0.\"id\" = ? OR t0.\"id\" = ?) AND t0.\"nick\" IS NOT NULL"
+}
+
+test "joining something that is itself a join renumbers its tables" {
+    let pets = Pet.all().join(OrderLine.all().where { o => o.id.gt(5i64) }) { t, o => o.pet.eq(t.id) }
+    let q = adults().join(pets) { p, x => x.0.owner_id.eq(p.id) }
+    let r = q.map { x => Owned.of(x.0.name, x.1.0.name) }
+    assert r.text(.Sqlite)? == "SELECT t0.\"name\", t1.\"name\" FROM \"person\" AS t0 CROSS JOIN \"pet\" AS t1 JOIN \"Order \"\"x\"\"\" AS t2 ON t2.\"select\" = t1.\"id\" WHERE t0.\"age\" >= ? AND t1.\"owner_id\" = t0.\"id\" AND t2.\"id\" > ?"
+}
+
+test "the name of a table comes from the struct" { assert Person.table_name() == "person" && OrderLine.table_name() == "Order \"x\"" }
+
+fn is<R>(q: vein.Query<R>, want: str) -> bool fails { sql.Error } {
+    let got = q.text(.Postgres)?
+    if got != want { dbg(got.clone()) }
+    got == want
+}
+
+test "a left join asks the right side inside ON, and its columns can be missing" {
+    let q = adults().left_join(Pet.all().where { t => t.name.ne("Rex") }) { p, t => t.owner_id.eq(p.id) }
+    assert is(q.map { x => MaybePet.of(x.0.name, x.1.get { move t => t.name }) }, "SELECT t0.\"name\", t1.\"name\" FROM \"person\" AS t0 LEFT JOIN \"pet\" AS t1 ON t1.\"owner_id\" = t0.\"id\" AND t1.\"name\" <> $$1 WHERE t0.\"age\" >= $$2")?
+}
+
+@derive(vein.Row)
+pub struct MaybePet { pub owner: str, pub pet: Option<str> }
+
+test "a left join to a join puts the join in a query of its own" {
+    let pets = Pet.all().join(OrderLine.all()) { t, o => o.pet.eq(t.id) }
+    let q = Person.all().left_join(pets) { p, x => x.0.owner_id.eq(p.id) }
+    assert is(q.map { x => MaybePet.of(x.0.name, x.1.get { move t => t.0.name }) }, "SELECT t0.\"name\", t1.\"c2\" FROM \"person\" AS t0 LEFT JOIN (SELECT s1_0.\"id\" AS \"c0\", s1_0.\"owner_id\" AS \"c1\", s1_0.\"name\" AS \"c2\", s1_1.\"id\" AS \"c3\", s1_1.\"select\" AS \"c4\" FROM \"pet\" AS s1_0 JOIN \"Order \"\"x\"\"\" AS s1_1 ON s1_1.\"select\" = s1_0.\"id\") AS t1 ON t1.\"c1\" = t0.\"id\"")?
+}
+
+test "a self-join and flat joins" {
+    let q = Person.all().join(Person.all()) { a, b => a.age.lt(b.age) }.join(Pet.all()) { x, t => t.owner_id.eq(x.1.id) }.flat()
+    assert is(q.map { x => Owned.of(x.0.name, x.2.name) }, "SELECT t0.\"name\", t2.\"name\" FROM \"person\" AS t0 JOIN \"person\" AS t1 ON t0.\"age\" < t1.\"age\" JOIN \"pet\" AS t2 ON t2.\"owner_id\" = t1.\"id\"")?
+}
+
+test "order and limits, and a condition after a limit" {
+    let q = Person.all().sort { p => [p.age.desc(), p.nick.asc().nulls_last()] }.limit(5)
+    assert is(q.only { move p => p.id }, "SELECT t0.\"id\" FROM \"person\" AS t0 ORDER BY t0.\"age\" DESC, t0.\"nick\" ASC NULLS LAST LIMIT $$1")?
+    let after = Person.all().sort({ p => [p.id.asc()] }).limit(5).where { p => p.age.gt(1i64) }
+    assert is(after.only { move p => p.id }, "SELECT t0.\"c0\" FROM (SELECT s1_0.\"id\" AS \"c0\", s1_0.\"name\" AS \"c1\", s1_0.\"age\" AS \"c2\", s1_0.\"nick\" AS \"c3\" FROM \"person\" AS s1_0 ORDER BY s1_0.\"id\" ASC LIMIT $$1) AS t0 WHERE t0.\"c2\" > $$2 ORDER BY t0.\"c0\" ASC")?
+    assert Person.all().offset(3).only({ move p => p.id }).text(.Sqlite)? == "SELECT t0.\"id\" FROM \"person\" AS t0 LIMIT -1 OFFSET ?"
+}
+
+test "subqueries use the columns of the queries around them" {
+    let q = Person.all().where { p => Pet.all().where({ t => t.owner_id.eq(p.id).and(Person.all().where({ o => o.name.eq(t.name).and(o.id.ne(p.id)) }).exists()) }).exists() }
+    assert is(q.only { move p => p.id }, "SELECT t0.\"id\" FROM \"person\" AS t0 WHERE EXISTS (SELECT 1 FROM \"pet\" AS s2_0 WHERE s2_0.\"owner_id\" = t0.\"id\" AND EXISTS (SELECT 1 FROM \"person\" AS s1_0 WHERE s1_0.\"name\" = s2_0.\"name\" AND s1_0.\"id\" <> t0.\"id\"))")?
+    let r = Person.all().where { p => p.id.in_query(Pet.all().only { move t => t.owner_id }).and(p.age.in_list([1, 2])) }
+    assert is(r.only { move p => p.id }, "SELECT t0.\"id\" FROM \"person\" AS t0 WHERE t0.\"id\" IN (SELECT s1_0.\"owner_id\" FROM \"pet\" AS s1_0) AND t0.\"age\" IN ($$1, $$2)")?
+    assert is(Person.all().where({ p => p.age.in_list([]) }).only { move p => p.id }, "SELECT t0.\"id\" FROM \"person\" AS t0 WHERE 1 = 0")?
+}
+
+@derive(vein.Row)
+pub struct PerAge { pub age: i64, pub people: i64, pub oldest: i64 }
+
+test "groups" {
+    let g = Person.all().where({ p => p.id.gt(0i64) }).group({ move p => p.age }).having({ k, g => g.count().gt(1i64) }).sort { k, g => [g.count().desc()] }
+    assert is(g.map { k, g => PerAge.of(k, g.count(), g.max { move p => p.id }) }, "SELECT t0.\"age\", COUNT(*), MAX(t0.\"id\") FROM \"person\" AS t0 WHERE t0.\"id\" > $$1 GROUP BY t0.\"age\" HAVING COUNT(*) > $$2 ORDER BY COUNT(*) DESC")?
+}
+
+test "distinct, combinations and hand-written SQL" {
+    let a = Person.all().only { move p => p.name }
+    let b = Pet.all().only { move t => t.name }
+    let names = "SELECT t0.\"name\" FROM \"person\" AS t0"
+    let pets = "SELECT t0.\"name\" FROM \"pet\" AS t0"
+    assert is(Person.all().only({ move p => p.age }).distinct(), "SELECT DISTINCT t0.\"age\" FROM \"person\" AS t0")?
+    assert is(a.union(b).sort_by("value", .Desc).limit(3), "$names UNION $pets ORDER BY 1 DESC LIMIT $$1")?
+    assert is(a.except(b).union_all(b.limit(1)), "SELECT * FROM ($names EXCEPT $pets) AS \"u\" UNION ALL SELECT * FROM ($pets LIMIT $$1) AS \"u\"")?
+    assert is(Person.all().where({ p => vein"length(${p.name}) > ${3i64}".typed<bool>() }).only { move p => p.id }, "SELECT t0.\"id\" FROM \"person\" AS t0 WHERE length(t0.\"name\") > $$1")?
+}
+
+@derive(vein.Table)
+pub struct Note { @vein.Table(auto: true) pub id: i64, pub text: str, pub stars: i64 }
+
+@derive(vein.Params)
+pub struct Rate { pub id: i64, pub stars: i64 }
+
+test "inserts" {
+    let a = Note.New { text: "a", stars: 1 }
+    assert is(Note.insert(a).done(), "INSERT INTO \"note\" (\"text\", \"stars\") VALUES ($$1, $$2)")?
+    assert is(Note.insert_all([a.clone(), a.clone()]).returning { n => n.row() }, "INSERT INTO \"note\" (\"text\", \"stars\") VALUES ($$1, $$2), ($$3, $$4) RETURNING \"note\".\"id\", \"note\".\"text\", \"note\".\"stars\"")?
+    assert is(Note.insert(a).or_ignore().done(), "INSERT INTO \"note\" (\"text\", \"stars\") VALUES ($$1, $$2) ON CONFLICT DO NOTHING")?
+    let up = Note.insert(a).or_update({ move n => n.text }) { old, new => [old.stars.set(old.stars.plus(new.stars))] }
+    assert is(up.done(), "INSERT INTO \"note\" (\"text\", \"stars\") VALUES ($$1, $$2) ON CONFLICT (\"text\") DO UPDATE SET \"stars\" = (\"note\".\"stars\" + excluded.\"stars\")")?
+    assert is(Note.insert_all([]).done(), "DELETE FROM \"note\" WHERE 1 = 0")?
+}
+
+const RATE: vein.Stmt<Rate, vein.Done> = vein.stmt(rate(Rate.slots()))
+const ADD: vein.Stmt<Rate, vein.Done> = vein.stmt(add(Rate.slots()))
+fn rate(s: Rate.Slots) -> vein.Query<vein.Done> { Note.all().where({ n => n.id.eq(s.id) }).update({ n => [n.stars.set(s.stars)] }).done() }
+fn add(s: Rate.Slots) -> vein.Query<vein.Done> { Note.all().insert_set({ n => [n.stars.set(s.stars), n.id.set(s.id)] }).done() }
+
+test "updates, deletes and constant changes" {
+    assert RATE.text(.Postgres)? == "UPDATE \"note\" SET \"stars\" = $$1 WHERE \"note\".\"id\" = $$2"
+    assert ADD.text(.Sqlite)? == "INSERT INTO \"note\" (\"stars\", \"id\") VALUES (?, ?)"
+    let old = Note.all().where { n => n.stars.lt(2i64).and(Note.all().where({ m => m.text.eq(n.text).and(m.id.ne(n.id)) }).exists()) }
+    assert is(old.delete().returning { n => n.row() }, "DELETE FROM \"note\" WHERE \"note\".\"stars\" < $$1 AND EXISTS (SELECT 1 FROM \"note\" AS s1_0 WHERE s1_0.\"text\" = \"note\".\"text\" AND s1_0.\"id\" <> \"note\".\"id\") RETURNING \"note\".\"id\", \"note\".\"text\", \"note\".\"stars\"")?
+}
+
+fn found(name: Option<str>, ages: Vec<i64>, sort: str, dir: vein.Dir) -> vein.Query<Person> {
+    Person.all()
+        .where_some(name) { p, n => p.name.eq(n) }
+        .where({ p =>
+            let same: Vec<vein.Expr<bool>> = []
+            for a in ages { same.push(p.age.eq(a)) }
+            vein.any_of(same)
+        })
+        .map({ p => p.row() })
+        .sort_by(sort, dir)
+        .limit(10)
+}
+
+test "a query put together while running" {
+    assert is(found(.Some("x"), [1, 2], "age", .Desc), "$PERSON WHERE t0.\"name\" = $$1 AND (t0.\"age\" = $$2 OR t0.\"age\" = $$3) ORDER BY 3 DESC LIMIT $$4")?
+    assert is(found(.None, [], "name", .Asc), "$PERSON WHERE 1 = 0 ORDER BY 2 ASC LIMIT $$1")?
+    assert is(Person.all().where({ p => vein.all_of([]) }).only { move p => p.id }, "SELECT t0.\"id\" FROM \"person\" AS t0 WHERE 1 = 1")?
+}

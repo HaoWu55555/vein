@@ -1,0 +1,405 @@
+/// Queries under construction: tables, joins, conditions, order and limits.
+namespace vein
+
+/// A column of table number `table`.
+pub struct Name {
+    pub table: u64
+    pub name: str
+}
+
+/// The columns that a query can use: those of a table, or several such sets after joins.
+pub trait Cols {
+    /// The columns when the first table is number `base`.
+    fn at(base: u64) -> Self
+    /// How many tables they come from.
+    fn width() -> u64
+    /// All columns, in order, when the first table is number `base`.
+    fn names(base: u64) -> Vec<Name>
+}
+
+priv fn both_names(move a: Vec<Name>, b: Vec<Name>) -> Vec<Name> {
+    for n in b { a.push(n.clone()) }
+    a
+}
+
+impl<A: Cols, B: Cols> Cols for (A, B) {
+    fn at(base: u64) -> (A, B) { (A.at(base), B.at(base + A.width())) }
+    fn width() -> u64 { A.width() + B.width() }
+    fn names(base: u64) -> Vec<Name> { both_names(A.names(base), B.names(base + A.width())) }
+}
+
+impl<A: Cols, B: Cols, C: Cols> Cols for (A, B, C) {
+    fn at(base: u64) -> (A, B, C) { (A.at(base), B.at(base + A.width()), C.at(base + A.width() + B.width())) }
+    fn width() -> u64 { A.width() + B.width() + C.width() }
+    fn names(base: u64) -> Vec<Name> { both_names(both_names(A.names(base), B.names(base + A.width())), C.names(base + A.width() + B.width())) }
+}
+
+impl<A: Cols, B: Cols, C: Cols, D: Cols> Cols for (A, B, C, D) {
+    fn at(base: u64) -> (A, B, C, D) {
+        let c = base + A.width() + B.width()
+        (A.at(base), B.at(base + A.width()), C.at(c), D.at(c + C.width()))
+    }
+    fn width() -> u64 { A.width() + B.width() + C.width() + D.width() }
+    fn names(base: u64) -> Vec<Name> {
+        let c = base + A.width() + B.width()
+        both_names(both_names(both_names(A.names(base), B.names(base + A.width())), C.names(c)), D.names(c + C.width()))
+    }
+}
+
+/// The columns `S` of the right side of a left join, where there may be no row.
+@derive(Copy)
+pub struct Maybe<S> { priv base: u64 }
+
+priv fn maybe_at<S>(base: u64) -> Maybe<S> { Maybe<S> { base } }
+
+impl<S: Cols> Cols for Maybe<S> {
+    fn at(base: u64) -> Maybe<S> { maybe_at<S>(base) }
+    fn width() -> u64 { S.width() }
+    fn names(base: u64) -> Vec<Name> { S.names(base) }
+}
+
+/// One of the columns, missing where there is no row: `x.1.get { move t => t.name }`.
+pub fn Maybe.get<S: Cols, T>(m: Maybe<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { f(move S.at(m.base)).maybe() }
+
+/// The same for a column that can be missing in a row too. Whether the row or the value is missing makes no difference.
+pub fn Maybe.flat<S: Cols, T>(m: Maybe<S>, f: (move S) -> Expr<Option<T>>) -> Expr<Option<T>> { f(move S.at(m.base)) }
+
+/// Where rows come from.
+priv enum Origin {
+    Table(str)
+    /// A finished query, whose columns are named `c0`, `c1` ... in the order of `cols`.
+    Query { pieces: Vec<Piece>, cols: Vec<Name> }
+}
+
+priv struct Source {
+    priv origin: Origin
+    /// The number of its first table, and how many it stands for.
+    priv first: u64
+    priv width: u64
+    /// Whether the rows before it stay when none of its own fits.
+    priv left: bool
+    priv on: Option<Expr<bool>>
+}
+
+/// Rows of one or more tables whose columns are `S`. Each function here acts on the rows that those before it leave, as
+/// with a list: a `where` after a `limit` chooses from the rows within the limit.
+pub struct Select<S> {
+    priv sources: Vec<Source>
+    priv filters: Vec<Expr<bool>>
+    priv order: Vec<Order>
+    priv limit: Option<Vec<Piece>>
+    priv offset: Option<Vec<Piece>>
+}
+
+/// What a query returns: one expression for each field of `R`.
+pub struct Picked<R> {
+    priv exprs: Vec<Vec<Piece>>
+    priv names: Vec<str>
+}
+
+priv fn condition<S: Cols>(f: S -> Expr<bool>) -> Expr<bool> {
+    let e = f(S.at(ONE))
+    Expr<bool> { pieces: bound(e.pieces, f(S.at(TWO)).pieces), hold: e.hold }
+}
+
+/// The query's own columns get the names that its tables have here.
+priv fn named_columns(sources: Vec<Source>, pieces: Vec<Piece>, height: u64) -> Vec<Piece> {
+    let out: Vec<Piece> = Vec.with_capacity(pieces.len())
+    for p in pieces {
+        let .Own { table, name } = p else {
+            out.push(p.clone())
+            continue
+        }
+        let found: Piece = .Bad(.Usage)
+        for s in sources {
+            if table < s.first || table >= s.first + s.width { continue }
+            match s.origin {
+                .Table(_) => { found = .Ref { height, table: s.first, name: name.clone() } }
+                .Query { cols, .. } => {
+                    for i in 0..cols.len() {
+                        if cols[i].table == table - s.first && cols[i].name == name { found = .Ref { height, table: s.first, name: "c$i" } }
+                    }
+                }
+            }
+        }
+        out.push(found)
+    }
+    out
+}
+
+/// `FROM` and `WHERE`, with own columns still marked.
+priv fn from_where<S>(q: Select<S>, height: u64) -> Vec<Piece> {
+    let all: Vec<Piece> = []
+    for i in 0..q.sources.len() {
+        let s = q.sources[i]
+        text(mut all, if i == 0 { " FROM " } else if s.left { " LEFT JOIN " } else if s.on is .None { " CROSS JOIN " } else { " JOIN " })
+        match s.origin {
+            .Table(name) => text(mut all, quoted(name))
+            .Query { pieces, .. } => {
+                text(mut all, "(")
+                add_all(mut all, pieces)
+                text(mut all, ")")
+            }
+        }
+        text(mut all, " AS ")
+        all.push(.Alias { height, table: s.first })
+        if s.on is .Some(e) {
+            text(mut all, " ON ")
+            add_all(mut all, e.pieces)
+        }
+    }
+    add_conditions(mut all, " WHERE ", q.filters)
+    all
+}
+
+priv fn add_conditions(mut all: Vec<Piece>, word: str, conditions: Vec<Expr<bool>>) {
+    for i in 0..conditions.len() {
+        text(mut all, if i == 0 { word } else { " AND " })
+        // One condition alone needs no parentheses.
+        add_held(mut all, conditions[i], if conditions.len() == 1 { .Or } else { .And })
+    }
+}
+
+priv fn add_order(mut all: Vec<Piece>, order: Vec<Order>) {
+    for i in 0..order.len() {
+        text(mut all, if i == 0 { " ORDER BY " } else { ", " })
+        add_all(mut all, order[i].pieces)
+    }
+}
+
+priv fn add_window(mut all: Vec<Piece>, limit: Option<Vec<Piece>>, offset: Option<Vec<Piece>>) {
+    if limit is .Some(n) {
+        text(mut all, " LIMIT ")
+        add_all(mut all, n)
+    }
+    if offset is .Some(n) {
+        // SQLite has no OFFSET without a LIMIT.
+        all.push(if limit is .Some(_) { Piece.Text(" OFFSET ") } else { Piece.Both { sqlite: " LIMIT -1 OFFSET ", postgres: " OFFSET " } })
+        add_all(mut all, n)
+    }
+}
+
+/// How high `q` stands: over everything in its tables, conditions and order.
+priv fn height_of<S>(q: Select<S>) -> u64 {
+    let all = from_where(q, 0)
+    add_order(mut all, q.order)
+    height_over(all)
+}
+
+/// `q` as one source of a new query, so that what follows acts on its result.
+priv fn nested<S: Cols>(move q: Select<S>) -> Select<S> {
+    let height = height_of(q)
+    let cols = S.names(0)
+    let all: Vec<Piece> = [.Text("SELECT ")]
+    for i in 0..cols.len() {
+        if i > 0 { text(mut all, ", ") }
+        all.push(.Own { table: cols[i].table, name: cols[i].name.clone() })
+        text(mut all, " AS \"c$i\"")
+    }
+    add_all(mut all, from_where(q, height))
+    add_order(mut all, q.order)
+    add_window(mut all, q.limit, q.offset)
+    let pieces = named_columns(q.sources, all, height)
+    let source = Source { origin: .Query { pieces, cols }, first: 0, width: S.width(), left: false, on: .None }
+    // The rows keep their order, which only the outermost query can promise.
+    Select<S> { sources: [source], filters: [], order: q.order.clone(), limit: .None, offset: .None }
+}
+
+/// `q` with nothing chosen by number yet.
+priv fn open<S: Cols>(move q: Select<S>) -> Select<S> {
+    if q.limit is .None && q.offset is .None { q } else { nested(move q) }
+}
+
+/// Only the rows for which `f` holds.
+pub fn Select.where<S: Cols>(move q: Select<S>, f: S -> Expr<bool>) -> Select<S> {
+    let out = open(move q)
+    out.filters.push(condition(f))
+    out
+}
+
+/// As `where` when there is a value, and otherwise all rows: `.where_some(least_age) { p, age => p.age.ge(age) }`.
+pub fn Select.where_some<S: Cols, T>(move q: Select<S>, given: Option<T>, f: (S, T) -> Expr<bool>) -> Select<S> {
+    match given {
+        .Some(x) => q.where { c => f(c, x) }
+        .None => q
+    }
+}
+
+/// The sources of `b` behind those of `a`.
+priv fn follow(mut to: Vec<Source>, more: Vec<Source>, by: u64) {
+    for s in more {
+        let on: Option<Expr<bool>> = match s.on {
+            .Some(e) => .Some(Expr<bool> { pieces: shifted(e.pieces, by), hold: e.hold })
+            .None => .None
+        }
+        to.push(Source { origin: s.origin.clone(), first: s.first + by, width: s.width, left: s.left, on })
+    }
+}
+
+priv fn moved(e: Expr<bool>, by: u64) -> Expr<bool> { Expr<bool> { pieces: shifted(e.pieces, by), hold: e.hold } }
+
+/// Each row of `a` with each row of `b` for which `on` holds. The order of `a` stays.
+pub fn Select.join<A: Cols, B: Cols>(move a: Select<A>, move b: Select<B>, on: (A, B) -> Expr<bool>) -> Select<(A, B)> {
+    let left = open(move a)
+    let right = open(move b)
+    let by = A.width()
+    let cond = condition<(A, B)>({ x => on(x.0, x.1) })
+    let Select { sources, filters, order, .. } = move left
+    if right.sources.len() == 1 {
+        let one = right.sources[0].clone()
+        sources.push(Source { origin: one.origin.clone(), first: by, width: one.width, left: false, on: .Some(cond) })
+    } else {
+        // The condition can name all tables only when all are there.
+        follow(mut sources, right.sources, by)
+        filters.push(cond)
+    }
+    for f in right.filters { filters.push(moved(f, by)) }
+    Select<(A, B)> { sources, filters, order, limit: .None, offset: .None }
+}
+
+/// As `join`, but a row of `a` for which `b` has none is there too, once, with the columns of `b` missing.
+pub fn Select.left_join<A: Cols, B: Cols>(move a: Select<A>, move b: Select<B>, on: (A, B) -> Expr<bool>) -> Select<(A, Maybe<B>)> {
+    let left = open(move a)
+    let opened = open(move b)
+    let right = if opened.sources.len() == 1 { opened } else { nested(move opened) }
+    let by = A.width()
+    let cond = condition<(A, B)>({ x => on(x.0, x.1) })
+    // What `b` asks of its rows must not remove those of `a`.
+    for f in right.filters { cond = cond.and(moved(f, by)) }
+    let Select { sources, filters, order, .. } = move left
+    let one = right.sources[0].clone()
+    sources.push(Source { origin: one.origin.clone(), first: by, width: one.width, left: true, on: .Some(cond) })
+    Select<(A, Maybe<B>)> { sources, filters, order, limit: .None, offset: .None }
+}
+
+/// After two joins: `x.0`, `x.1`, `x.2` instead of `x.0.0`, `x.0.1`, `x.1`.
+pub fn Select.flat<A, B, C>(move q: Select<((A, B), C)>) -> Select<(A, B, C)> { relabel<((A, B), C), (A, B, C)>(move q) }
+
+/// After a `flat` and one more join: `x.0` to `x.3`.
+pub fn Select.flat4<A, B, C, D>(move q: Select<((A, B, C), D)>) -> Select<(A, B, C, D)> { relabel<((A, B, C), D), (A, B, C, D)>(move q) }
+
+/// The same tables with their columns in another shape.
+priv fn relabel<S, T>(move q: Select<S>) -> Select<T> {
+    let Select { sources, filters, order, limit, offset } = move q
+    Select<T> { sources, filters, order, limit, offset }
+}
+
+priv fn bound_order(one: Vec<Order>, two: Vec<Order>) -> Vec<Order> {
+    if one.len() != two.len() { return [Order { pieces: [.Bad(.Usage)] }] }
+    let out: Vec<Order> = []
+    for i in 0..one.len() { out.push(Order { pieces: bound(one[i].pieces, two[i].pieces) }) }
+    out
+}
+
+/// Puts the rows in the order that `f` gives. Rows that are equal in it keep the order they had, if any.
+pub fn Select.sort<S: Cols>(move q: Select<S>, f: S -> Vec<Order>) -> Select<S> {
+    let out = open(move q)
+    let order = bound_order(f(S.at(ONE)), f(S.at(TWO)))
+    for o in out.order { order.push(o.clone()) }
+    out.order = order
+    out
+}
+
+priv fn number(n: u64) -> Vec<Piece> { value(n).pieces.clone() }
+
+/// At most the first `n` rows.
+pub fn Select.limit<S: Cols>(move q: Select<S>, n: u64) -> Select<S> { q.limit_expr(Expr<i64> { pieces: number(n), hold: .Atom }) }
+
+/// At most as many rows as `n` says, which can be a parameter.
+pub fn Select.limit_expr<S: Cols>(move q: Select<S>, n: Expr<i64>) -> Select<S> {
+    let out = if q.limit is .None { q } else { nested(move q) }
+    out.limit = .Some(n.pieces.clone())
+    out
+}
+
+/// Without the first `n` rows.
+pub fn Select.offset<S: Cols>(move q: Select<S>, n: u64) -> Select<S> { q.offset_expr(Expr<i64> { pieces: number(n), hold: .Atom }) }
+
+/// Without the first rows, as many as `n` says, which can be a parameter.
+pub fn Select.offset_expr<S: Cols>(move q: Select<S>, n: Expr<i64>) -> Select<S> {
+    // An offset after a limit skips rows within it.
+    let out = open(move q)
+    out.offset = .Some(n.pieces.clone())
+    out
+}
+
+/// Whether there is any row. In a condition, `q` can use the columns of the query around it.
+pub fn Select.exists<S: Cols>(q: Select<S>) -> Expr<bool> {
+    let height = height_of(q)
+    let all: Vec<Piece> = [.Text("EXISTS (SELECT 1")]
+    add_all(mut all, from_where(q, height))
+    add_window(mut all, q.limit, q.offset)
+    text(mut all, ")")
+    Expr<bool> { pieces: named_columns(q.sources, all, height), hold: .Atom }
+}
+
+priv fn bound_list(one: Vec<Vec<Piece>>, two: Vec<Vec<Piece>>) -> Vec<Vec<Piece>> {
+    if one.len() != two.len() { return [[.Bad(.Usage)]] }
+    let out: Vec<Vec<Piece>> = []
+    for i in 0..one.len() { out.push(bound(one[i], two[i])) }
+    out
+}
+
+/// Finishes `q`: `list` is what each row holds, `tail` what comes after the conditions.
+priv fn result<S, R>(q: Select<S>, list: Vec<Vec<Piece>>, names: Vec<str>, tail: Vec<Piece>, order: Vec<Order>) -> Query<R> {
+    let every = from_where(q, 0)
+    for e in list { add_all(mut every, e) }
+    add_all(mut every, tail)
+    add_order(mut every, order)
+    let height = height_over(every)
+    let rest = from_where(q, height)
+    add_all(mut rest, tail)
+    let out: Vec<Vec<Piece>> = []
+    for e in list { out.push(named_columns(q.sources, e, height)) }
+    let sorted: Vec<Order> = []
+    for o in order { sorted.push(Order { pieces: named_columns(q.sources, o.pieces, height) }) }
+    Query<R> {
+        list: out, names: names.clone(), rest: named_columns(q.sources, rest, height), height, distinct: false, set: .None
+        order: sorted, limit: q.limit.clone(), offset: q.offset.clone(), kind: .Query
+    }
+}
+
+/// `f` chooses what each row of the result holds.
+pub fn Select.map<S: Cols, R>(q: Select<S>, f: S -> Picked<R>) -> Query<R> {
+    let one = f(S.at(ONE))
+    result<S, R>(q, bound_list(one.exprs, f(S.at(TWO)).exprs), one.names, [], q.order)
+}
+
+/// One value for each row: `Pet.all().only { move t => t.owner_id }`.
+pub fn Select.only<S: Cols, T>(q: Select<S>, f: (move S) -> Expr<T>) -> Query<T> {
+    result<S, T>(q, [bound(f(move S.at(ONE)).pieces, f(move S.at(TWO)).pieces)], ["value"], [], q.order)
+}
+
+/// A result with one value, for `map`: `vein.one(g.count())`.
+pub fn one<T>(e: Expr<T>) -> Picked<T> { Picked<T> { exprs: [e.pieces.clone()], names: ["value"] } }
+
+/// How many rows there are.
+pub fn Select.count<S: Cols>(q: Select<S>) -> Query<i64> {
+    let from_ = open(q.clone())
+    result<S, i64>(from_, [[.Text("COUNT(*)")]], ["count"], [], [])
+}
+
+priv fn one_table<S>(table: str) -> Select<S> {
+    Select<S> { sources: [Source { origin: .Table(table.clone()), first: 0, width: 1, left: false, on: .None }], filters: [], order: [], limit: .None, offset: .None }
+}
+priv fn nothing_picked<R>() -> Picked<R> { Picked<R> { exprs: [], names: [] } }
+priv fn also_pick<R, T>(move p: Picked<R>, name: str, e: Expr<T>) -> Picked<R> {
+    p.exprs.push(e.pieces.clone())
+    p.names.push(name.clone())
+    p
+}
+
+/// Referenced by what `@derive(vein.Table)` writes.
+pub fn vein.internal.from_table<S: Cols>(table: str) -> Select<S> { one_table<S>(table) }
+
+/// Referenced by what `@derive(vein.Table)` writes.
+pub fn vein.internal.col<T>(table: u64, name: str) -> Expr<T> { atom<T>(.Col { table, name: name.clone() }) }
+
+/// Referenced by what `@derive(vein.Table)` writes.
+pub fn vein.internal.name(table: u64, name: str) -> Name { Name { table, name: name.clone() } }
+
+/// Referenced by what `@derive(vein.Row)` writes.
+pub fn vein.internal.picked<R>() -> Picked<R> { nothing_picked<R>() }
+
+/// Referenced by what `@derive(vein.Row)` writes.
+pub fn vein.internal.pick<R, T>(move p: Picked<R>, name: str, e: Expr<T>) -> Picked<R> { also_pick(move p, name, e) }

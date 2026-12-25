@@ -1,0 +1,115 @@
+/// Queries on a real SQLite database.
+namespace vein.sqlite_tests
+
+@derive(vein.Table, Eq, Show)
+pub struct Person { pub id: i64, pub name: str, pub age: i32, pub nick: Option<str> }
+
+@derive(vein.Table, Eq, Show)
+@vein.Table(name: "pets")
+pub struct Pet { pub id: i64, @vein.Table(column: "owner_id") pub owner: i64, pub name: str }
+
+@derive(vein.Row, Eq, Show)
+pub struct Owned { pub owner: str, pub pet: str }
+
+@derive(vein.Params)
+pub struct Search { pub name: str, pub from_age: i32 }
+
+@derive(vein.Row, Eq, Show)
+pub struct Wide { pub id: i64, pub ok: bool, pub f: f64, pub raw: Vec<u8> }
+
+@derive(vein.Table, Eq, Show)
+pub struct Thing { pub id: i64, pub ok: bool, pub f: f64, pub raw: Vec<u8>, pub big: u64 }
+
+fn fill() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER NOT NULL, nick TEXT);
+        CREATE TABLE pets(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, name TEXT NOT NULL);
+        CREATE TABLE thing(id INTEGER PRIMARY KEY, ok INTEGER NOT NULL, f REAL NOT NULL, raw BLOB NOT NULL, big INTEGER NOT NULL);
+        INSERT INTO person VALUES (1, 'Ann', 40, 'annie'), (2, 'Bob', 12, NULL), (3, 'O''Hara', 18, NULL);
+        INSERT INTO pets VALUES (1, 1, 'Rex'), (2, 2, 'Tom'), (3, 3, 'Kit'), (4, 1, 'Ann');
+        INSERT INTO thing VALUES (1, 1, 0.5, x'00ff', 7), (2, 0, -1.5, x'', 9);
+        """)?
+}
+
+fn owners() -> vein.Query<Owned> {
+    Person.all().where({ p => p.age.ge(18i32) }).join(Pet.all()) { p, t => t.owner.eq(p.id) }.map { x => Owned.of(x.0.name, x.1.name) }
+}
+fn search(s: Search.Slots) -> vein.Query<Person> {
+    Person.all().where { p => p.name.eq(s.name).and(p.age.ge(s.from_age)) }.map { p => p.row() }
+}
+
+const OWNERS: vein.Ready<Owned> = vein.ready(owners())
+const SEARCH: vein.Stmt<Search, Person> = vein.stmt(search(Search.slots()))
+
+fn names(q: vein.Select<Person.Cols>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out = q.map({ p => p.row() }).all()?.map { p => p.name.clone() }
+    out.sort()
+    out
+}
+
+test "a constant join gives typed rows" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        fill()?
+        let got = OWNERS.all()?.map { o => "${o.owner}/${o.pet}" }
+        got.sort()
+        assert got == ["Ann/Ann", "Ann/Rex", "O'Hara/Kit"]
+    }
+}
+
+test "parameters fill a constant query, and quotes in them are only text" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        fill()?
+        assert SEARCH.one(Search { name: "O'Hara", from_age: 18 })? == Person { id: 3, name: "O'Hara", age: 18, nick: .None }
+        assert SEARCH.opt(Search { name: "O'Hara", from_age: 19 })? is .None
+        assert SEARCH.all(Search { name: "' OR 1=1 --", from_age: 0 })?.is_empty()
+        assert SEARCH.all(Search { name: "Ann", from_age: 0 })? == [Person { id: 1, name: "Ann", age: 40, nick: .Some("annie") }]
+    }
+}
+
+test "conditions choose the rows that they say" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        fill()?
+        assert names(Person.all())? == ["Ann", "Bob", "O'Hara"]
+        assert names(Person.all().where { p => p.nick.is_null() })? == ["Bob", "O'Hara"]
+        assert names(Person.all().where { p => p.nick.is_not_null() })? == ["Ann"]
+        assert names(Person.all().where { p => p.name.ne("Bob") })? == ["Ann", "O'Hara"]
+        assert names(Person.all().where { p => p.age.lt(18i32) })? == ["Bob"]
+        assert names(Person.all().where { p => p.age.le(18i32) })? == ["Bob", "O'Hara"]
+        assert names(Person.all().where { p => p.age.gt(18i32) })? == ["Ann"]
+        assert names(Person.all().where { p => p.id.eq(1i64).or(p.id.eq(2i64)).and(p.age.gt(20i32)) })? == ["Ann"]
+        assert names(Person.all().where({ p => p.id.eq(1i64).or(p.id.eq(2i64)) }).where({ p => p.age.lt(20i32) }))? == ["Bob"]
+        assert names(Person.all().where { p => p.age.gt(20i32).not() })? == ["Bob", "O'Hara"]
+    }
+}
+
+test "a table joined with itself, and a join of a join" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        fill()?
+        let older = Person.all().join(Person.all()) { a, b => a.age.gt(b.age) }.map { x => Owned.of(x.0.name, x.1.name) }.all()?
+        assert older.len() == 3
+        let homes = Person.all().join(Pet.all()) { p, t => t.owner.eq(p.id) }
+        let same = Pet.all().join(homes) { t, h => h.0.name.eq(t.name) }.map { x => Owned.of(x.0.name, x.1.1.name) }.all()?
+        assert same.len() == 2 && same.all { o => o.owner == "Ann" }
+    }
+}
+
+test "every type goes in and comes out" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        fill()?
+        let first = Thing { id: 1, ok: true, f: 0.5, raw: b"\x00\xff", big: 7 }
+        assert Thing.all().where { t => t.ok.eq(true).and(t.f.eq(0.5f64)).and(t.raw.eq(first.raw)).and(t.big.eq(7u64)) }.map { t => t.row() }.one()? == first
+    }
+}
+
+test "what goes wrong has a name" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        fill()?
+        let every = Person.all().map { p => p.row() }
+        assert (try every.one()) is .Err(.Decode)
+        assert (try Person.all().where { p => p.id.eq(9i64) }.map { p => p.row() }.one()) is .Err(.NotFound)
+        // Its parameters were never given.
+        assert (try search(Search.slots()).all()) is .Err(.Usage)
+        // No column of a database holds this.
+        assert (try Thing.all().where { t => t.big.eq(std.u64.MAX) }.map { t => t.row() }.all()) is .Err(.Usage)
+    }
+}

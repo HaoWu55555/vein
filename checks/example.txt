@@ -1,0 +1,65 @@
+> list
+the database refused: relation "task" does not exist
+exit 1
+> setup
+> add Water the plants --owner Ann --due 2027-01-31 --tag home --tag every week
+task 1
+> add Write to Bob's sister --owner O'Hara --due 2027-01-02
+task 2
+> add Buy "good" ink --owner Ann --tag shop
+task 3
+> add Nobody's task
+task 4
+> list
+1  open  Water the plants  owner: Ann  due: 2027-01-31  tags: home, every week
+2  open  Write to Bob's sister  owner: O'Hara  due: 2027-01-02  tags: 
+3  open  Buy "good" ink  owner: Ann  due: -  tags: shop
+4  open  Nobody's task  owner: -  due: -  tags: 
+> start 1 3
+2 of 2 are started now
+> done 2
+1 of 1 are done now
+> list --owner Ann --sort title
+3  started  Buy "good" ink  owner: Ann  due: -  tags: shop
+1  started  Water the plants  owner: Ann  due: 2027-01-31  tags: home, every week
+> list --state open
+4  open  Nobody's task  owner: -  due: -  tags: 
+> list --tag every week
+1  started  Water the plants  owner: Ann  due: 2027-01-31  tags: home, every week
+> list --sort due --desc --state started
+3  started  Buy "good" ink  owner: Ann  due: -  tags: shop
+1  started  Water the plants  owner: Ann  due: 2027-01-31  tags: home, every week
+> load
+Ann: 2 to do, next due 2027-01-31
+O'Hara: 0 to do, next due -
+> list --sort made
+the list cannot be sorted by made
+exit 2
+> list --sort id; DROP TABLE task
+the list cannot be sorted by id; DROP TABLE task
+exit 2
+> list --state lost
+lost is not open, started or done
+exit 2
+> list --owner ' OR 1=1 --
+> add Bad day --due 2027-02-30
+2027-02-30 is not a date such as 2027-01-31
+exit 2
+> done
+which tasks?
+exit 2
+> done x
+x is not a number
+exit 2
+> done 1 99
+1 of 2 are done now
+> list --page 1
+> fly
+there is no command fly
+tasks PORT setup
+tasks PORT add TITLE [--owner NAME] [--due 2027-01-31] [--tag TAG]...
+tasks PORT list [--owner NAME] [--state open|started|done] [--tag TAG] [--sort id|title|state|owner|due] [--desc] [--page N]
+tasks PORT start ID...
+tasks PORT done ID...
+tasks PORT load
+exit 2

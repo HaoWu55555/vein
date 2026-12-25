@@ -1,0 +1,10 @@
+Workspace {
+    members: ["vein", "live", "example"]
+    toolchain: "0.0.21"
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        // Only the program that tests on PostgreSQL has these.
+        Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
+        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

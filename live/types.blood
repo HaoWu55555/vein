@@ -1,0 +1,113 @@
+/// Every type of column, written, compared and read again.
+namespace live
+
+@derive(vein.Enum, Copy, Eq, Show)
+pub enum Mood { Happy, VerySad, @vein.Enum(label: "it's \"ok\"") Fine }
+
+@derive(std.Json, Eq, Show)
+pub struct Address { pub city: str, pub zip: i64, pub tags: Vec<str> }
+
+@derive(std.Json, Eq, Show)
+pub struct InCity { pub city: str }
+
+@derive(vein.Table, Eq, Show)
+pub struct Visit {
+    pub id: vein.Uuid
+    pub mood: Mood
+    pub was: Option<Mood>
+    pub at: std.time.Timestamp
+    pub local: std.time.DateTime
+    pub day: std.time.Date
+    pub clock: std.time.TimeOfDay
+    pub address: vein.Json<Address>
+    pub small: i16
+    pub ratio: f32
+}
+
+@derive(vein.Table, Eq, Show)
+pub struct Bill {
+    pub id: i64
+    pub total: vein.Decimal
+    pub tip: Option<vein.Decimal>
+    pub words: vein.Array<str>
+    pub numbers: vein.Array<i32>
+    pub moods: vein.Array<Mood>
+    pub times: Option<vein.Array<Option<std.time.Timestamp>>>
+    pub raw: Vec<u8>
+}
+
+@derive(vein.Params)
+pub struct Wanted { pub ids: vein.Array<i64>, pub least: vein.Decimal, pub mood: Mood }
+
+fn wanted(s: Wanted.Slots) -> vein.Query<Bill> {
+    Bill.all().where({ b => b.id.any_of(s.ids).and(b.total.ge(s.least)).and(b.moods.has(s.mood)) }).sort({ b => [b.id.asc()] }).map { b => b.row() }
+}
+const WANTED: vein.Stmt<Wanted, Bill> = vein.stmt(wanted(Wanted.slots()))
+
+@derive(vein.Row, Copy, Eq, Show)
+pub struct PerMood { pub mood: Mood, pub n: i64, pub last: std.time.Timestamp }
+
+fn visit(n: u64, mood: Mood, ns: i64) -> Visit {
+    let at = std.time.Timestamp { ns }
+    let local = std.time.utc(at)
+    Visit {
+        id: vein.Uuid { high: 7, low: n }, mood, was: if n % 2 == 0 { .Some(Mood.Fine) } else { .None }, at, local, day: local.date, clock: local.time
+        address: vein.json(Address { city: "Köln \"$n\" '\\", zip: n.to_i64(), tags: ["a", "b"] }), small: -5, ratio: 0.1
+    }
+}
+
+pub fn types() needs { sql.Db } fails { sql.Error } {
+    let postgres = sql.Db.dialect() is .Postgres
+    if postgres {
+        sql.exec_script("""
+            DROP TABLE IF EXISTS visit; DROP TABLE IF EXISTS bill; DROP TYPE IF EXISTS mood;
+            CREATE TYPE mood AS ENUM ('happy', 'very_sad', 'it''s "ok"');
+            CREATE TABLE visit(id uuid PRIMARY KEY, mood mood NOT NULL, was mood, at timestamptz NOT NULL, local timestamp NOT NULL, day date NOT NULL, clock time NOT NULL, address jsonb NOT NULL, small smallint NOT NULL, ratio real NOT NULL);
+            CREATE TABLE bill(id bigint PRIMARY KEY, total numeric(20, 2) NOT NULL, tip numeric, words text[] NOT NULL, numbers int[] NOT NULL, moods mood[] NOT NULL, times timestamptz[], raw bytea NOT NULL);
+            """)?
+    } else {
+        sql.exec_script("DROP TABLE IF EXISTS visit; CREATE TABLE visit(id TEXT PRIMARY KEY, mood TEXT NOT NULL, was TEXT, at TEXT NOT NULL, local TEXT NOT NULL, day TEXT NOT NULL, clock TEXT NOT NULL, address TEXT NOT NULL, small INTEGER NOT NULL, ratio REAL NOT NULL);")?
+    }
+    // Before 1970, a whole second, and microseconds.
+    let some: Vec<Visit> = [visit(1, .Happy, -1_000), visit(2, .VerySad, 1_766_664_605_000_000_000), visit(3, .Happy, 1_766_664_605_250_001_000), visit(4, .Fine, 0)]
+    assert Visit.insert_all(some.map { v => v.as_new() }).run()? == 4
+    assert Visit.all().sort({ v => [v.id.asc()] }).map({ v => v.row() }).all()? == some
+    let by_time = Visit.all().sort({ v => [v.at.desc()] }).only { move v => v.id.clone() }
+    assert by_time.all()?.map { u => u.low } == [3, 2, 4, 1]
+
+    for v in some {
+        let same = Visit.all().where { x => x.id.eq(v.id).and(x.at.eq(v.at)).and(x.local.eq(v.local)).and(x.day.eq(v.day)).and(x.clock.eq(v.clock)).and(x.mood.eq(vein.value(v.mood))) }
+        assert same.count().one()? == 1
+    }
+    assert Visit.all().where({ v => v.mood.in_list([Mood.Fine, Mood.VerySad]).and(v.was.known().eq(vein.value(Mood.Fine))) }).count().one()? == 2
+    assert Visit.all().where({ v => v.at.lt(some[1].at) }).count().one()? == 2
+    assert Visit.all().where({ v => v.address.text_at("city").known().eq("Köln \"3\" '\\") }).only({ move v => v.id }).one()?.low == 3
+    let moods = Visit.all().group({ move v => v.mood }).having({ _, g => g.count().gt(1i64) }).map { k, g => PerMood.of(k, g.count(), g.max { move v => v.at }) }
+    assert moods.one()? == PerMood { mood: .Happy, n: 2, last: some[2].at }
+    assert Visit.all().where({ v => v.id.eq(vein.Uuid { high: 7, low: 1 }) }).update({ v => [v.mood.set(vein.value(Mood.Fine)), v.was.set(Option.Some(Mood.VerySad)), v.day.set(some[1].day)] }).run()? == 1
+    assert Visit.all().where({ v => v.was.known().eq(vein.value(Mood.VerySad)) }).only({ move v => v.day }).one()? == some[1].day
+
+    let bill = Bill {
+        id: 1, total: vein.Decimal.of(123_456_789_012_345_678, 2), tip: .None, words: vein.array(["a,b", "\"q\"", "", "NULL", "\\"]), numbers: vein.array([3i32, -1])
+        moods: vein.array([Mood.Happy, .Fine]), times: .Some(vein.array([Option.Some(some[0].at), .None])), raw: [0, 255, 92, 39]
+    }
+    if !postgres {
+        let refused = try Bill.insert(bill.as_new()).run()
+        assert refused is .Err(.Usage)
+        let refused_too = try Bill.all().where({ b => b.numbers.has(1i32) }).count().one()
+        assert refused_too is .Err(.Usage)
+        return
+    }
+    let other = Bill { id: 2, total: vein.Decimal.of(5, 1), tip: .Some(vein.Decimal.of(1, 3)), words: vein.array([]), numbers: vein.array([]), moods: vein.array([]), times: .None, raw: [] }
+    assert Bill.insert_all([bill.as_new(), other.as_new()]).run()? == 2
+    assert Bill.all().sort({ b => [b.total.desc()] }).map({ b => b.row() }).all()? == [bill.clone(), other.clone()]
+    assert Bill.all().total({ t => vein.one(t.sum_exact { move b => b.total }) }).one()? == .Some(vein.Decimal.of(123_456_789_012_345_728, 2))
+    assert Bill.all().where({ b => b.total.times(vein.Decimal.of(3, 0)).eq(vein.Decimal.of(15, 1)) }).only({ move b => b.id }).one()? == 2
+    let three: vein.Array<i32> = vein.array([3])
+    let either: vein.Array<i32> = vein.array([9, -1])
+    assert Bill.all().where({ b => b.words.has("NULL").and(b.numbers.has_all(three)).and(b.numbers.has_some(either)).and(b.words.size().eq(5i32)) }).only({ move b => b.id }).one()? == 1
+    assert WANTED.all(Wanted { ids: vein.array([1, 2, 3]), least: vein.Decimal.of(1, 0), mood: .Fine })? == [bill]
+    assert WANTED.all(Wanted { ids: vein.array([2, 3]), least: vein.Decimal.of(1, 0), mood: .Fine })?.is_empty()
+    assert Visit.all().where({ v => v.address.contains_json(vein.json(InCity { city: "Köln \"2\" '\\" })) }).count().one()? == 1
+    assert Bill.all().where({ b => b.id.eq(2i64) }).update({ b => [b.words.set(vein.Array<str> { items: ["x"] }), b.tip.set(Option.Some(vein.Decimal.of(25, 1)))] }).returning({ b => b.row() }).one()?.words == vein.array(["x"])
+}
