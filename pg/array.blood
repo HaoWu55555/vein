@@ -1,0 +1,91 @@
+/// Arrays.
+namespace vein.pg
+
+/// An array with one dimension. SQLite has none, so it is refused there with `Usage`.
+/// Its elements can be missing when `T` is an `Option`.
+@derive(Eq, Show)
+pub struct Array<T> { pub items: Vec<T> }
+
+pub fn array<T>(move items: Vec<T>) -> Array<T> { Array<T> { items } }
+
+/// Whether `x` is one of the elements of `a`.
+pub fn has<T, V: vein.Operand<T>>(a: vein.Expr<Array<T>>, x: V) -> vein.Expr<bool> { vein"${x.expr()} = ANY(${a})".typed<bool>().only_postgres() }
+
+/// Whether `a` is one of the elements of `xs`: like `in_list`, but the list can be a parameter of a finished query.
+pub fn any_of<T, V: vein.Operand<Array<T>>>(a: vein.Expr<T>, xs: V) -> vein.Expr<bool> { has(xs.expr(), a) }
+
+/// Whether all elements of `b` are in `a`.
+pub fn has_all<T, V: vein.Operand<Array<T>>>(a: vein.Expr<Array<T>>, b: V) -> vein.Expr<bool> { vein"${a} @> ${b.expr()}".typed<bool>().only_postgres() }
+
+/// Whether an element of `b` is in `a`.
+pub fn has_some<T, V: vein.Operand<Array<T>>>(a: vein.Expr<Array<T>>, b: V) -> vein.Expr<bool> { vein"${a} && ${b.expr()}".typed<bool>().only_postgres() }
+
+/// How many elements there are.
+pub fn size<T>(a: vein.Expr<Array<T>>) -> vein.Expr<i32> { vein"CARDINALITY(${a})".typed<i32>().only_postgres() }
+
+impl<T: vein.Element> vein.Cell for Array<T> {
+    fn to_val(x: Array<T>) -> sql.Val fails { sql.Error } {
+        let items: Vec<Option<str>> = []
+        for i in x.items { items.push(i.write()?) }
+        postgres_text(array_text(items))
+    }
+    fn from_val(v: sql.Val) -> Array<T> fails { sql.Error } {
+        let items: Vec<T> = []
+        for i in array_items(text_of(v)?)? { items.push(T.read(i)?) }
+        Array<T> { items }
+    }
+}
+impl<T: vein.Element> vein.Operand<Array<T>> for Array<T> { fn expr(x: Array<T>) -> vein.Expr<Array<T>> { vein.value(x) } }
+impl<T: vein.Element> vein.Row for Array<T> { fn decode(r: sql.Record) -> Array<T> fails { sql.Error } { vein.internal.cell<Array<T>>(r, 0)? } }
+
+/// An array of text pieces as PostgreSQL writes it.
+priv fn array_text(items: Vec<Option<str>>) -> str {
+    let out = "{"
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        match items[i] {
+            .None => out.push("NULL")
+            .Some(s) => {
+                out.push("\"")
+                out.push(s.replace("\\", "\\\\").replace("\"", "\\\""))
+                out.push("\"")
+            }
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn array_items(s: str) -> Vec<Option<str>> fails { sql.Error } {
+    let out: Vec<Option<str>> = []
+    let n = s.len()
+    if n < 2 || s.byte(0) != '{' || s.byte(n - 1) != '}' { fail sql.Error.Decode }
+    let i: u64 = 1
+    if n == 2 { return out }
+    loop {
+        let item = std.bytes.Bytes.new()
+        let was_quoted = i < n && s.byte(i) == '"'
+        if was_quoted {
+            i += 1
+            while i < n && s.byte(i) != '"' {
+                if s.byte(i) == '\\' { i += 1 }
+                if i >= n { fail sql.Error.Decode }
+                item.push_byte(s.byte(i))
+                i += 1
+            }
+            i += 1
+        } else {
+            while i < n - 1 && s.byte(i) != ',' {
+                // An array inside an array.
+                if s.byte(i) == '{' { fail sql.Error.Decode }
+                item.push_byte(s.byte(i))
+                i += 1
+            }
+        }
+        let got = item.to_str() catch { std.Malformed { .. } => fail sql.Error.Decode }
+        if !was_quoted && got == "NULL" { out.push(.None) } else { out.push(.Some(got)) }
+        if i == n - 1 { return out }
+        if i >= n || s.byte(i) != ',' { fail sql.Error.Decode }
+        i += 1
+    }
+}

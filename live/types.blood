@@ -27,20 +27,20 @@ pub struct Visit {
 @derive(vein.Table, Eq, Show)
 pub struct Bill {
     pub id: i64
-    pub total: vein.Decimal
-    pub tip: Option<vein.Decimal>
-    pub words: vein.Array<str>
-    pub numbers: vein.Array<i32>
-    pub moods: vein.Array<Mood>
-    pub times: Option<vein.Array<Option<std.time.Timestamp>>>
+    pub total: vein.pg.Decimal
+    pub tip: Option<vein.pg.Decimal>
+    pub words: vein.pg.Array<str>
+    pub numbers: vein.pg.Array<i32>
+    pub moods: vein.pg.Array<Mood>
+    pub times: Option<vein.pg.Array<Option<std.time.Timestamp>>>
     pub raw: Vec<u8>
 }
 
 @derive(vein.Params)
-pub struct Wanted { pub ids: vein.Array<i64>, pub least: vein.Decimal, pub mood: Mood }
+pub struct Wanted { pub ids: vein.pg.Array<i64>, pub least: vein.pg.Decimal, pub mood: Mood }
 
 fn wanted(s: Wanted.Slots) -> vein.Query<Bill> {
-    Bill.all().where({ b => b.id.any_of(s.ids).and(b.total.ge(s.least)).and(b.moods.has(s.mood)) }).sort({ b => [b.id.asc()] }).map { b => b.row() }
+    Bill.all().where({ b => vein.pg.any_of(b.id, s.ids).and(b.total.ge(s.least)).and(vein.pg.has(b.moods, s.mood)) }).sort({ b => [b.id.asc()] }).map { b => b.row() }
 }
 const WANTED: vein.Stmt<Wanted, Bill> = vein.stmt(wanted(Wanted.slots()))
 
@@ -88,26 +88,26 @@ pub fn types() needs { sql.Db } fails { sql.Error } {
     assert Visit.all().where({ v => v.was.known().eq(vein.value(Mood.VerySad)) }).only({ move v => v.day }).one()? == some[1].day
 
     let bill = Bill {
-        id: 1, total: vein.Decimal.of(123_456_789_012_345_678, 2), tip: .None, words: vein.array(["a,b", "\"q\"", "", "NULL", "\\"]), numbers: vein.array([3i32, -1])
-        moods: vein.array([Mood.Happy, .Fine]), times: .Some(vein.array([Option.Some(some[0].at), .None])), raw: [0, 255, 92, 39]
+        id: 1, total: vein.pg.Decimal.of(123_456_789_012_345_678, 2), tip: .None, words: vein.pg.array(["a,b", "\"q\"", "", "NULL", "\\"]), numbers: vein.pg.array([3i32, -1])
+        moods: vein.pg.array([Mood.Happy, .Fine]), times: .Some(vein.pg.array([Option.Some(some[0].at), .None])), raw: [0, 255, 92, 39]
     }
     if !postgres {
         let refused = try Bill.insert(bill.as_new()).run()
         assert refused is .Err(.Usage)
-        let refused_too = try Bill.all().where({ b => b.numbers.has(1i32) }).count().one()
+        let refused_too = try Bill.all().where({ b => vein.pg.has(b.numbers, 1i32) }).count().one()
         assert refused_too is .Err(.Usage)
         return
     }
-    let other = Bill { id: 2, total: vein.Decimal.of(5, 1), tip: .Some(vein.Decimal.of(1, 3)), words: vein.array([]), numbers: vein.array([]), moods: vein.array([]), times: .None, raw: [] }
+    let other = Bill { id: 2, total: vein.pg.Decimal.of(5, 1), tip: .Some(vein.pg.Decimal.of(1, 3)), words: vein.pg.array([]), numbers: vein.pg.array([]), moods: vein.pg.array([]), times: .None, raw: [] }
     assert Bill.insert_all([bill.as_new(), other.as_new()]).run()? == 2
     assert Bill.all().sort({ b => [b.total.desc()] }).map({ b => b.row() }).all()? == [bill.clone(), other.clone()]
-    assert Bill.all().total({ t => vein.one(t.sum_exact { move b => b.total }) }).one()? == .Some(vein.Decimal.of(123_456_789_012_345_728, 2))
-    assert Bill.all().where({ b => b.total.times(vein.Decimal.of(3, 0)).eq(vein.Decimal.of(15, 1)) }).only({ move b => b.id }).one()? == 2
-    let three: vein.Array<i32> = vein.array([3])
-    let either: vein.Array<i32> = vein.array([9, -1])
-    assert Bill.all().where({ b => b.words.has("NULL").and(b.numbers.has_all(three)).and(b.numbers.has_some(either)).and(b.words.size().eq(5i32)) }).only({ move b => b.id }).one()? == 1
-    assert WANTED.all(Wanted { ids: vein.array([1, 2, 3]), least: vein.Decimal.of(1, 0), mood: .Fine })? == [bill]
-    assert WANTED.all(Wanted { ids: vein.array([2, 3]), least: vein.Decimal.of(1, 0), mood: .Fine })?.is_empty()
-    assert Visit.all().where({ v => v.address.contains_json(vein.json(InCity { city: "Köln \"2\" '\\" })) }).count().one()? == 1
-    assert Bill.all().where({ b => b.id.eq(2i64) }).update({ b => [b.words.set(vein.Array<str> { items: ["x"] }), b.tip.set(Option.Some(vein.Decimal.of(25, 1)))] }).returning({ b => b.row() }).one()?.words == vein.array(["x"])
+    assert Bill.all().total({ t => vein.one(vein.pg.total_exact(t) { move b => b.total }) }).one()? == .Some(vein.pg.Decimal.of(123_456_789_012_345_728, 2))
+    assert Bill.all().where({ b => b.total.times(vein.pg.Decimal.of(3, 0)).eq(vein.pg.Decimal.of(15, 1)) }).only({ move b => b.id }).one()? == 2
+    let three: vein.pg.Array<i32> = vein.pg.array([3])
+    let either: vein.pg.Array<i32> = vein.pg.array([9, -1])
+    assert Bill.all().where({ b => vein.pg.has(b.words, "NULL").and(vein.pg.has_all(b.numbers, three)).and(vein.pg.has_some(b.numbers, either)).and(vein.pg.size(b.words).eq(5i32)) }).only({ move b => b.id }).one()? == 1
+    assert WANTED.all(Wanted { ids: vein.pg.array([1, 2, 3]), least: vein.pg.Decimal.of(1, 0), mood: .Fine })? == [bill]
+    assert WANTED.all(Wanted { ids: vein.pg.array([2, 3]), least: vein.pg.Decimal.of(1, 0), mood: .Fine })?.is_empty()
+    assert Visit.all().where({ v => vein.pg.contains_json(v.address, vein.json(InCity { city: "Köln \"2\" '\\" })) }).count().one()? == 1
+    assert Bill.all().where({ b => b.id.eq(2i64) }).update({ b => [b.words.set(vein.pg.Array<str> { items: ["x"] }), b.tip.set(Option.Some(vein.pg.Decimal.of(25, 1)))] }).returning({ b => b.row() }).one()?.words == vein.pg.array(["x"])
 }

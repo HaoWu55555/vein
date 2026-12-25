@@ -37,6 +37,9 @@ priv fn call<T, O>(before: str, e: Expr<T>, after: str) -> Expr<O> {
     Expr<O> { pieces, hold: .Atom }
 }
 
+/// Something of each row of the group, for an aggregate function that you write yourself:
+/// `vein"bool_or(${g.each { move p => p.done }})".typed<bool>()`. It has no meaning outside one.
+pub fn Group.each<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { f(move S.at(g.base)) }
 /// How many rows the group has.
 pub fn Group.count<S>(g: Group<S>) -> Expr<i64> { atom<i64>(.Text("COUNT(*)")) }
 /// In how many rows a column is not missing.
@@ -45,8 +48,6 @@ pub fn Group.count_of<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<Option<T>>) -
 pub fn Group.count_distinct<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("COUNT(DISTINCT ", f(move S.at(g.base)), ")") }
 /// The sum of whole numbers.
 pub fn Group.sum<S: Cols, T: Whole>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("CAST(SUM(", f(move S.at(g.base)), ") AS BIGINT)") }
-/// The exact sum. A sum of whole numbers can be a `Decimal` too: `g.sum_exact { move p => p.price }`.
-pub fn Group.sum_exact<S: Cols, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<Decimal> { only_postgres(call<T, Decimal>("CAST(SUM(", f(move S.at(g.base)), ") AS NUMERIC)")) }
 /// The sum of any numbers, as a float.
 pub fn Group.sum_real<S: Cols, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<f64> { call<T, f64>("CAST(SUM(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
 /// The mean.
@@ -56,14 +57,15 @@ pub fn Group.min<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { c
 /// The largest value. Of a column that may be missing, the largest that is not.
 pub fn Group.max<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { call<T, T>("MAX(", f(move S.at(g.base)), ")") }
 
+/// Something of each row of the query, for an aggregate function that you write yourself:
+/// `vein"bool_or(${g.each { move p => p.done }})".typed<bool>()`. It has no meaning outside one.
+pub fn Total.each<S: Cols, T>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<T> { f(move S.at(g.base)) }
 /// How many rows there are.
 pub fn Total.count<S>(g: Total<S>) -> Expr<i64> { atom<i64>(.Text("COUNT(*)")) }
 /// How many different values there are.
 pub fn Total.count_distinct<S: Cols, T>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("COUNT(DISTINCT ", f(move S.at(g.base)), ")") }
 /// The sum of whole numbers.
 pub fn Total.sum<S: Cols, T: Whole>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<i64>> { call<T, Option<i64>>("CAST(SUM(", f(move S.at(g.base)), ") AS BIGINT)") }
-/// The exact sum.
-pub fn Total.sum_exact<S: Cols, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<Decimal>> { only_postgres(call<T, Option<Decimal>>("CAST(SUM(", f(move S.at(g.base)), ") AS NUMERIC)")) }
 /// The sum of any numbers, as a float.
 pub fn Total.sum_real<S: Cols, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<f64>> { call<T, Option<f64>>("CAST(SUM(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
 /// The mean.

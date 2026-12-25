@@ -1,0 +1,9 @@
+/// What vein can do on PostgreSQL only: exact numbers, arrays, and searching in JSON.
+Package {
+    name: "vein.pg"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "vein", caps: [.Clock] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+}

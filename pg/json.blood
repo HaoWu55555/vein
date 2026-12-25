@@ -1,0 +1,7 @@
+/// Searching in JSON.
+namespace vein.pg
+
+/// Whether the JSON contains `part`: all its keys with the same values. Only for a `jsonb`.
+pub fn contains_json<T, U: std.Json>(a: vein.Expr<vein.Json<T>>, part: vein.Json<U>) -> vein.Expr<bool> {
+    vein"${a} @> ${vein.value(part)}".typed<bool>().only_postgres()
+}

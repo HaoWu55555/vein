@@ -1,21 +1,25 @@
-// A throwaway workspace with vein and one program that uses it.
+// A throwaway workspace with vein and one program that uses it, and vein.pg unless `pg` is false.
 import { mkdtempSync, mkdirSync, cpSync, writeFileSync, rmSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-const root = path.resolve(import.meta.dirname, '../vein')
+const root = path.resolve(import.meta.dirname, '..')
 const blood = process.env.BLOOD ?? path.join(process.env.HOME, '.blood/bin/blood')
 
-export const project = (source) => {
+export const project = (source, pg = true) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'vein-'))
   process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
-  mkdirSync(path.join(dir, 'vein')); mkdirSync(path.join(dir, 'app'))
-  for (const f of readdirSync(root)) if (/^\w+\.blood$/.test(f) && !f.endsWith('_tests.blood') && f != 'package.blood') cpSync(path.join(root, f), path.join(dir, 'vein', f))
-  // The tests stay behind, and so does what only they need.
-  const manifest = readFileSync(path.join(root, 'package.blood'), 'utf8').split('\n').filter((l) => !/^\s*(toolchain|test_deps|grants):/.test(l)).join('\n')
-  writeFileSync(path.join(dir, 'vein/package.blood'), manifest)
-  writeFileSync(path.join(dir, 'app/package.blood'), 'Package { name: "app", deps: [Dep { name: "vein", source: .Path { path: "../vein" }, caps: [.Clock] }, Dep { name: "sql", source: .Blood, caps: [.Clock] }] }\n')
-  writeFileSync(path.join(dir, 'workspace.blood'), 'Workspace { members: ["vein", "app"], toolchain: "0.0.21" }\n')
+  mkdirSync(path.join(dir, 'app'))
+  for (const lib of pg ? ['vein', 'pg'] : ['vein']) {
+    const from = path.join(root, lib), to = path.join(dir, lib)
+    mkdirSync(to)
+    for (const f of readdirSync(from)) if (/^\w+\.blood$/.test(f) && !f.endsWith('_tests.blood') && f != 'package.blood') cpSync(path.join(from, f), path.join(to, f))
+    // The tests stay behind, and so does what only they need.
+    const manifest = readFileSync(path.join(from, 'package.blood'), 'utf8').split('\n').filter((l) => !/^\s*(toolchain|test_deps|test_caps|grants):/.test(l)).join('\n')
+    writeFileSync(path.join(to, 'package.blood'), manifest)
+  }
+  writeFileSync(path.join(dir, 'app/package.blood'), 'Package { name: "app", deps: [Dep { name: "vein", source: .Path { path: "../vein" }, caps: [.Clock] }, ' + (pg ? 'Dep { name: "vein.pg", source: .Path { path: "../pg" }, caps: [.Clock] }, ' : '') + 'Dep { name: "sql", source: .Blood, caps: [.Clock] }] }\n')
+  writeFileSync(path.join(dir, 'workspace.blood'), 'Workspace { members: ["vein", ' + (pg ? '"pg", ' : '') + '"app"], toolchain: "0.0.21" }\n')
   const write = (text) => writeFileSync(path.join(dir, 'app/app.blood'), text)
   const run = (...args) => { const at = Date.now(), r = spawnSync(blood, args, { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 }); return { code: r.status, text: r.stdout + r.stderr, seconds: (Date.now() - at) / 1000 } }
   write(source)

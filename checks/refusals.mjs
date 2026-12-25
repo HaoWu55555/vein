@@ -31,6 +31,8 @@ const cases = [
   ['a combination of different rows', 'pub fn aa() -> vein.Query<Person> { Person.all().map({ p => p.row() }).union(Pet.all().map { t => t.row() }) }', /type_mismatch/],
   ['a value of another enum', 'pub fn bb() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.mood.eq(vein.value(Size.Big)) } }', /type_mismatch|trait_impl/],
   ['a text for an enum', 'pub fn cc() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.mood.eq("happy") } }', /type_mismatch|trait_impl/],
+  ['an array of another type', 'pub fn ee() -> vein.Select<Thing.Cols> { Thing.all().where { t => vein.pg.has(t.tags, 1i64) } }', /type_mismatch|trait_impl/],
+  ['a condition on an array for a column that is none', 'pub fn ff() -> vein.Select<Thing.Cols> { Thing.all().where { t => vein.pg.has(t.id, 1i64) } }', /type_mismatch|trait_impl/],
   ['a float for an exact number', 'pub fn dd() -> vein.Select<Thing.Cols> { Thing.all().where { t => t.price.eq(1.5f64) } }', /type_mismatch|trait_impl/],
 ]
 // These stop an earlier stage, so each needs a check of its own.
@@ -51,7 +53,7 @@ const say = (ok, name, text) => { if (!ok) { bad++; console.log(`NOT AS EXPECTED
 const more = `@derive(vein.Table) pub struct Note { @vein.Table(auto: true) pub id: i64, pub text: str }
 @derive(vein.Enum, Copy) pub enum Mood { Happy, Sad }
 @derive(vein.Enum, Copy) pub enum Size { Big, Small }
-@derive(vein.Table) pub struct Thing { pub id: i64, pub mood: Mood, pub price: vein.Decimal }
+@derive(vein.Table) pub struct Thing { pub id: i64, pub mood: Mood, pub price: vein.pg.Decimal, pub tags: vein.pg.Array<str> }
 `
 const p = project(tables)
 const fine = p.run('check'); say(fine.code == 0, 'the tables alone', fine.text)
@@ -64,5 +66,9 @@ cases.forEach(([name, , want], i) => {
   say(want.test(mine), name, mine || 'accepted, or not reported:\n' + all)
 })
 for (const [name, text, want] of alone) { p.write(tables + text + '\n'); const r = p.run('check'); say(r.code != 0 && want.test(r.text), name, r.text || 'accepted') }
-console.log(bad ? `${bad} of ${cases.length + alone.length + 2} not as expected` : `all ${cases.length + alone.length} wrong programs refused, each for its reason`)
+// What only PostgreSQL has is not there for a program that takes only vein. (In one workspace with vein.pg, Blood 0.0.21 lets
+// every member use it, whatever its manifest says.)
+const without = project(tables + '@derive(vein.Table) pub struct Bill { pub id: i64, pub total: vein.pg.Decimal }\n', false).run('check')
+say(without.code != 0 && /vein\.pg/.test(without.text), 'vein.pg in a program that takes only vein', without.text || 'accepted')
+console.log(bad ? `${bad} of ${cases.length + alone.length + 3} not as expected` : `all ${cases.length + alone.length + 1} wrong programs refused, each for its reason`)
 process.exitCode = bad ? 1 : 0

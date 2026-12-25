@@ -1,0 +1,75 @@
+/// Exact numbers and arrays as text, and the SQL of what only PostgreSQL has.
+namespace vein.pg.tests
+
+@derive(vein.Enum, Copy, Eq, Show)
+pub enum Kind { Dog, @vein.Enum(label: "other pet") Other }
+
+@derive(std.Json, Eq, Show)
+pub struct City { pub city: str }
+
+@derive(vein.Table)
+pub struct Bill { pub id: i64, pub total: vein.pg.Decimal, pub words: vein.pg.Array<str>, pub place: vein.Json<City> }
+
+fn text<T: vein.Cell>(x: T) -> str {
+    match (try vein.Cell.to_val(x)) {
+        .Ok(.Ext { bytes, .. }) => std.text.from_utf8(bytes.clone()) ?? "?"
+        .Ok(_) => "another value"
+        .Err(e) => std.text.show(e)
+    }
+}
+fn back<T: vein.Cell>(s: str) -> T fails { sql.Error } { vein.Cell.from_val(sql.Val.Text(s.clone()))? }
+
+test "decimals keep their digits, and equal numbers are equal" {
+    let d = vein.pg.Decimal.parse("-0012.500")?
+    assert text(d) == "-0012.500" && d == vein.pg.Decimal.parse("-12.5")? && d != vein.pg.Decimal.parse("12.5")?
+    assert "${vein.pg.Decimal.of(-5, 2)}" == "-0.05" && "${vein.pg.Decimal.of(1250, 2)}" == "12.50" && "${vein.pg.Decimal.of(7, 0)}" == "7"
+    assert vein.pg.Decimal.parse("0.00")? == vein.pg.Decimal.parse("-0")? && vein.pg.Decimal.parse("0.10")? == vein.pg.Decimal.parse("0.1")?
+    assert vein.pg.Decimal.parse("100")? != vein.pg.Decimal.parse("1")?
+    for s in ["", "-", ".5", "5.", "1e5", "NaN", "1.2.3", " 1"] {
+        let wrong = try vein.pg.Decimal.parse(s)
+        assert wrong is .Err(_)
+    }
+}
+
+test "arrays" {
+    let words: vein.pg.Array<Option<str>> = vein.pg.array([Option.Some("a \"b\" \\ {c},"), .None, .Some("NULL"), .Some("")])
+    assert text(words) == "{\"a \\\"b\\\" \\\\ {c},\",NULL,\"NULL\",\"\"}"
+    assert back<vein.pg.Array<Option<str>>>(text(words))? == words
+    assert back<vein.pg.Array<i32>>("{1,-2,3}")? == vein.pg.array([1i32, -2, 3]) && back<vein.pg.Array<i32>>("{}")?.items.is_empty()
+    assert back<vein.pg.Array<Kind>>("{dog,\"other pet\"}")?.items == [Kind.Dog, Kind.Other]
+    for s in ["", "{", "{1,NULL}", "{{1,2},{3,4}}", "{1,2", "{99999999999}", "{\"1}", "{1,}"] {
+        let wrong = try back<vein.pg.Array<i32>>(s)
+        assert wrong is .Err(.Decode)
+    }
+}
+
+test "a value that cannot be written is refused inside an array" {
+    let far = std.time.add_days(std.time.parse_date("9999-12-31")?, 1)
+    let wrong = try vein.Cell.to_val(vein.pg.Array<std.time.Date> { items: [far] })
+    assert wrong is .Err(.Usage)
+}
+
+/// Whether PostgreSQL gets `want`, and SQLite nothing.
+fn only_there<R>(q: vein.Query<R>, want: str) -> bool fails { sql.Error } {
+    let there = q.text(.Postgres)?
+    let here = try q.text(.Sqlite)
+    if there != want { dbg("$there") }
+    there == want && here is .Err(.Usage)
+}
+
+test "conditions on arrays and JSON" {
+    let two: vein.pg.Array<str> = vein.pg.array(["a", "b"])
+    let ids: vein.pg.Array<i64> = vein.pg.array([1, 2])
+    let id = "SELECT t0.\"id\" FROM \"bill\" AS t0 WHERE "
+    assert only_there(Bill.all().where({ b => vein.pg.has(b.words, "a") }).only { move b => b.id }, "${id}$$1 = ANY(t0.\"words\")")?
+    assert only_there(Bill.all().where({ b => vein.pg.any_of(b.id, ids) }).only { move b => b.id }, "${id}t0.\"id\" = ANY($$1)")?
+    assert only_there(Bill.all().where({ b => vein.pg.has_all(b.words, two) }).only { move b => b.id }, "${id}t0.\"words\" @> $$1")?
+    assert only_there(Bill.all().where({ b => vein.pg.has_some(b.words, two) }).only { move b => b.id }, "${id}t0.\"words\" && $$1")?
+    assert only_there(Bill.all().where({ b => vein.pg.contains_json(b.place, vein.json(City { city: "x" })) }).only { move b => b.id }, "${id}t0.\"place\" @> $$1")?
+    assert only_there(Bill.all().only { move b => vein.pg.size(b.words) }, "SELECT CARDINALITY(t0.\"words\") FROM \"bill\" AS t0")?
+}
+
+test "exact sums" {
+    assert only_there(Bill.all().total { t => vein.one(vein.pg.total_exact(t) { move b => b.total }) }, "SELECT CAST(SUM(t0.\"total\") AS NUMERIC) FROM \"bill\" AS t0")?
+    assert only_there(Bill.all().group({ move b => b.id }).map { _, g => vein.one(vein.pg.sum_exact(g) { move b => b.id }) }, "SELECT CAST(SUM(t0.\"id\") AS NUMERIC) FROM \"bill\" AS t0 GROUP BY t0.\"id\"")?
+}

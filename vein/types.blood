@@ -1,4 +1,4 @@
-/// The types of PostgreSQL that Blood's own do not cover. Times are those of `std.time`:
+/// The types of databases that Blood's own do not cover. Times are those of `std.time`:
 ///
 /// | PostgreSQL | Blood |
 /// |---|---|
@@ -7,11 +7,10 @@
 /// | `timestamptz` | `std.time.Timestamp` |
 /// | `timestamp` | `std.time.DateTime` |
 /// | `date`, `time` | `std.time.Date`, `std.time.TimeOfDay` |
-/// | `numeric` | `vein.Decimal` |
 /// | `jsonb`, `json` | `vein.Json<T>` |
-/// | `T[]` | `vein.Array<T>` |
 ///
-/// SQLite has no such types. There, all but `Decimal` and `Array` are kept as text, in a form whose order is right.
+/// SQLite has no such types and keeps them as text, in a form whose order is right. What only PostgreSQL has, such as
+/// arrays and exact numbers, is in the package `vein.pg`.
 namespace vein
 
 /// An enum as its label. The derive takes the names of the variants in snake case (`InStock` is `in_stock`), or what
@@ -92,64 +91,6 @@ impl std.Show for Uuid {
     }
 }
 
-/// An exact number of any length, kept as its digits. Only for PostgreSQL: SQLite would round it, so vein refuses it there
-/// with `Usage`. Compute with it in the database, or take `to_f64`.
-pub struct Decimal { priv digits: str }
-
-/// Reads `-12.50`. The digits after the point stay as they are.
-pub fn Decimal.parse(s: str) -> Decimal fails { std.Malformed } {
-    let n = s.len()
-    let i: u64 = if n > 0 && s.byte(0) == '-' { 1 } else { 0 }
-    let before: u64 = 0
-    let after: u64 = 0
-    let point = false
-    while i < n {
-        let c = s.byte(i)
-        if c == '.' && !point {
-            point = true
-        } else if c >= '0' && c <= '9' {
-            if point { after += 1 } else { before += 1 }
-        } else {
-            fail std.Malformed { at: i }
-        }
-        i += 1
-    }
-    if before == 0 || (point && after == 0) { fail std.Malformed { at: n } }
-    Decimal { digits: s.clone() }
-}
-
-/// A whole number, or `cents` with two digits after the point: `Decimal.of(1250, 2)` is 12.50.
-pub fn Decimal.of(units: i64, places: u64) -> Decimal {
-    let digits = std.text.show(units)
-    let minus = digits.starts_with("-")
-    let all = if minus { digits[1..].clone() } else { digits }
-    while all.len() <= places { all = "0$all" }
-    let cut = all.len() - places
-    let number = if places == 0 { all } else { "${all[0..cut]}.${all[cut..]}" }
-    Decimal { digits: if minus { "-$number" } else { number } }
-}
-
-/// The nearest float.
-pub fn Decimal.to_f64(d: Decimal) -> f64 { std.num.parse_f64(d.digits) ?? 0.0 }
-
-/// Without zeros that say nothing.
-priv fn Decimal.plain(d: Decimal) -> str {
-    let minus = d.digits.starts_with("-")
-    let from_: u64 = if minus { 1 } else { 0 }
-    let to = d.digits.len()
-    if d.digits.contains(".") {
-        while d.digits.byte(to - 1) == '0' { to -= 1 }
-        if d.digits.byte(to - 1) == '.' { to -= 1 }
-    }
-    while from_ + 1 < to && d.digits.byte(from_) == '0' && d.digits.byte(from_ + 1) != '.' { from_ += 1 }
-    let rest = d.digits[from_..to].clone()
-    if minus && rest != "0" { "-$rest" } else { rest }
-}
-
-/// 1.5 and 1.50 are equal.
-impl std.Eq for Decimal { fn eq(a: Decimal, b: Decimal) -> bool { a.plain() == b.plain() } }
-impl std.Show for Decimal { fn show(x: Decimal, mut s: str) { s.push(x.digits) } }
-
 /// A value kept as JSON: `T` needs `@derive(std.Json)`.
 @derive(Eq, Show)
 pub struct Json<T> { pub value: T }
@@ -166,103 +107,12 @@ pub fn Expr.text_at<T>(a: Expr<Json<T>>, key: str) -> Expr<Option<str>> {
     Expr<Option<str>> { pieces, hold: .Atom }
 }
 
-/// Whether the JSON contains `part`: all its keys with the same values. Only for a `jsonb` of PostgreSQL.
-pub fn Expr.contains_json<T, U: std.Json>(a: Expr<Json<T>>, part: Json<U>) -> Expr<bool> { only_postgres(infix(a, " @> ", value(part), .Atom, .Compare)) }
-
-priv fn only_postgres<T>(move e: Expr<T>) -> Expr<T> {
-    e.pieces.push(.NotSqlite)
-    e
-}
-
-/// An array of PostgreSQL with one dimension. SQLite has none: vein refuses it there with `Usage`.
-/// Its elements can be missing when `T` is an `Option`.
-@derive(Eq, Show)
-pub struct Array<T> { pub items: Vec<T> }
-
-pub fn array<T>(move items: Vec<T>) -> Array<T> { Array<T> { items } }
-
-/// What an array can hold.
+/// A value that can be written as text inside another, such as an array of `vein.pg`. `@derive(vein.Enum)` makes one too.
 pub trait Element {
     /// The text of an element, `.None` for a missing one.
     fn write(x: Self) -> Option<str> fails { sql.Error }
     fn read(s: Option<str>) -> Self fails { sql.Error }
 }
-
-/// An array of text pieces as PostgreSQL writes it.
-priv fn array_text(items: Vec<Option<str>>) -> str {
-    let out = "{"
-    for i in 0..items.len() {
-        if i > 0 { out.push(",") }
-        match items[i] {
-            .None => out.push("NULL")
-            .Some(s) => {
-                out.push("\"")
-                out.push(s.replace("\\", "\\\\").replace("\"", "\\\""))
-                out.push("\"")
-            }
-        }
-    }
-    out.push("}")
-    out
-}
-
-priv fn array_items(s: str) -> Vec<Option<str>> fails { sql.Error } {
-    let out: Vec<Option<str>> = []
-    let n = s.len()
-    if n < 2 || s.byte(0) != '{' || s.byte(n - 1) != '}' { fail sql.Error.Decode }
-    let i: u64 = 1
-    if n == 2 { return out }
-    loop {
-        let item = std.bytes.Bytes.new()
-        let was_quoted = i < n && s.byte(i) == '"'
-        if was_quoted {
-            i += 1
-            while i < n && s.byte(i) != '"' {
-                if s.byte(i) == '\\' { i += 1 }
-                if i >= n { fail sql.Error.Decode }
-                item.push_byte(s.byte(i))
-                i += 1
-            }
-            i += 1
-        } else {
-            while i < n - 1 && s.byte(i) != ',' {
-                // An array inside an array.
-                if s.byte(i) == '{' { fail sql.Error.Decode }
-                item.push_byte(s.byte(i))
-                i += 1
-            }
-        }
-        let got = item.to_str() catch { std.Malformed { .. } => fail sql.Error.Decode }
-        if !was_quoted && got == "NULL" { out.push(.None) } else { out.push(.Some(got)) }
-        if i == n - 1 { return out }
-        if i >= n || s.byte(i) != ',' { fail sql.Error.Decode }
-        i += 1
-    }
-}
-
-/// Whether `x` is one of the elements.
-pub fn Expr.has<T, V: Operand<T>>(a: Expr<Array<T>>, x: V) -> Expr<bool> {
-    let pieces: Vec<Piece> = []
-    add_held(mut pieces, x.expr(), .Atom)
-    text(mut pieces, " = ANY(")
-    add_all(mut pieces, a.pieces)
-    text(mut pieces, ")")
-    only_postgres(Expr<bool> { pieces, hold: .Compare })
-}
-
-/// Whether the value is one of the elements of `xs`: like `in_list`, but the list can be a parameter of a finished query.
-pub fn Expr.any_of<T, V: Operand<Array<T>>>(a: Expr<T>, xs: V) -> Expr<bool> { xs.expr().has(a) }
-
-/// Whether all elements of `b` are in `a`.
-pub fn Expr.has_all<T, V: Operand<Array<T>>>(a: Expr<Array<T>>, b: V) -> Expr<bool> { only_postgres(infix(a, " @> ", b.expr(), .Atom, .Compare)) }
-
-/// Whether an element of `b` is in `a`.
-pub fn Expr.has_some<T, V: Operand<Array<T>>>(a: Expr<Array<T>>, b: V) -> Expr<bool> { only_postgres(infix(a, " && ", b.expr(), .Atom, .Compare)) }
-
-/// How many elements there are.
-pub fn Expr.size<T>(a: Expr<Array<T>>) -> Expr<i32> { only_postgres(call<Array<T>, i32>("CARDINALITY(", a, ")")) }
-
-priv fn only_postgres_text(s: str) -> sql.Val { sql.ext(.Postgres, 0, false, std.bytes.of_str(s)) }
 
 // Times. PostgreSQL must have `DateStyle` ISO, as it has by default: others fail with `Decode`.
 
@@ -405,13 +255,6 @@ impl Cell for Uuid {
         Uuid.parse(s) catch { std.Malformed { .. } => fail sql.Error.Decode }
     }
 }
-impl Cell for Decimal {
-    fn to_val(x: Decimal) -> sql.Val fails { sql.Error } { only_postgres_text(x.digits) }
-    fn from_val(v: sql.Val) -> Decimal fails { sql.Error } {
-        let s = text_of(v)?
-        Decimal.parse(s) catch { std.Malformed { .. } => fail sql.Error.Decode }
-    }
-}
 impl<T: std.Json> Cell for Json<T> {
     fn to_val(x: Json<T>) -> sql.Val fails { sql.Error } { .Text(std.json.encode(x.value)) }
     fn from_val(v: sql.Val) -> Json<T> fails { sql.Error } {
@@ -421,21 +264,6 @@ impl<T: std.Json> Cell for Json<T> {
 }
 impl<T: std.Json> Operand<Json<T>> for Json<T> { fn expr(x: Json<T>) -> Expr<Json<T>> { value(x) } }
 impl<T: std.Json> Row for Json<T> { fn decode(r: sql.Record) -> Json<T> fails { sql.Error } { vein.internal.cell<Json<T>>(r, 0)? } }
-impl<T: Element> Cell for Array<T> {
-    fn to_val(x: Array<T>) -> sql.Val fails { sql.Error } {
-        let items: Vec<Option<str>> = []
-        for i in x.items { items.push(i.write()?) }
-        only_postgres_text(array_text(items))
-    }
-    fn from_val(v: sql.Val) -> Array<T> fails { sql.Error } {
-        let items: Vec<T> = []
-        for i in array_items(text_of(v)?)? { items.push(T.read(i)?) }
-        Array<T> { items }
-    }
-}
-impl<T: Element> Operand<Array<T>> for Array<T> { fn expr(x: Array<T>) -> Expr<Array<T>> { value(x) } }
-impl<T: Element> Row for Array<T> { fn decode(r: sql.Record) -> Array<T> fails { sql.Error } { vein.internal.cell<Array<T>>(r, 0)? } }
-
 priv fn there(s: Option<str>) -> str fails { sql.Error } {
     let .Some(x) = s else { fail sql.Error.Decode }
     x.clone()
@@ -495,7 +323,6 @@ impl Element for f64 {
 priv fn val_text<T: Cell>(x: T) -> str fails { sql.Error } {
     match Cell.to_val(x)? {
         .Text(s) => s.clone()
-        .Ext { bytes, .. } => std.text.from_utf8(bytes) catch { _ => fail sql.Error.Internal }
         _ => fail sql.Error.Internal
     }
 }
@@ -506,14 +333,6 @@ impl Row for Uuid { fn decode(r: sql.Record) -> Uuid fails { sql.Error } { vein.
 impl Element for Uuid {
     fn write(x: Uuid) -> Option<str> fails { sql.Error } { .Some(val_text(x)?) }
     fn read(s: Option<str>) -> Uuid fails { sql.Error } { Cell.from_val(sql.Val.Text(there(s)?))? }
-}
-impl Plain for Decimal {}
-impl Operand<Decimal> for Decimal { fn expr(x: Decimal) -> Expr<Decimal> { value(x) } }
-impl Hole for Decimal { fn put(x: Decimal, mut b: RawBuilder) { b.expr(value(x)) } }
-impl Row for Decimal { fn decode(r: sql.Record) -> Decimal fails { sql.Error } { vein.internal.cell<Decimal>(r, 0)? } }
-impl Element for Decimal {
-    fn write(x: Decimal) -> Option<str> fails { sql.Error } { .Some(val_text(x)?) }
-    fn read(s: Option<str>) -> Decimal fails { sql.Error } { Cell.from_val(sql.Val.Text(there(s)?))? }
 }
 impl Plain for std.time.Date {}
 impl Operand<std.time.Date> for std.time.Date { fn expr(x: std.time.Date) -> Expr<std.time.Date> { value(x) } }
@@ -547,4 +366,3 @@ impl Element for std.time.Timestamp {
     fn write(x: std.time.Timestamp) -> Option<str> fails { sql.Error } { .Some(val_text(x)?) }
     fn read(s: Option<str>) -> std.time.Timestamp fails { sql.Error } { Cell.from_val(sql.Val.Text(there(s)?))? }
 }
-impl Number for Decimal {}

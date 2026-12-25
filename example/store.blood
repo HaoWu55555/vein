@@ -14,13 +14,13 @@ pub struct Task {
     pub state: State
     pub owner_id: Option<i64>
     pub due: Option<std.time.Date>
-    pub tags: vein.Array<str>
+    pub tags: vein.pg.Array<str>
     @vein.Table(auto: true) pub made: std.time.Timestamp
 }
 
 /// A line of the list. Its fields are what the list can be sorted by.
 @derive(vein.Row)
-pub struct Line { pub id: i64, pub title: str, pub state: State, pub owner: Option<str>, pub due: Option<std.time.Date>, pub tags: vein.Array<str> }
+pub struct Line { pub id: i64, pub title: str, pub state: State, pub owner: Option<str>, pub due: Option<std.time.Date>, pub tags: vein.pg.Array<str> }
 
 @derive(vein.Row)
 pub struct Load { pub name: str, pub tasks: i64, pub next: Option<std.time.Date> }
@@ -67,7 +67,7 @@ pub fn add(title: str, owner: Option<str>, due: Option<std.time.Date>, tags: Vec
             .Some(name) => .Some(person(name)?)
             .None => .None
         }
-        Task.insert(Task.New { title: title.clone(), state: .Open, owner_id, due, tags: vein.array(tags.clone()) }).returning_only({ move t => t.id }).one()?
+        Task.insert(Task.New { title: title.clone(), state: .Open, owner_id, due, tags: vein.pg.array(tags.clone()) }).returning_only({ move t => t.id }).one()?
     } }?
 }
 
@@ -77,7 +77,7 @@ fn lines(f: Filter) -> vein.Query<Line> {
         .left_join(Person.all()) { t, p => p.id.eq(t.owner_id.known()) }
         .where_some(f.owner) { x, name => x.1.get({ move p => p.name }).known().eq(name) }
         .where_some(f.state) { x, state => x.0.state.eq(vein.value(state)) }
-        .where_some(f.tag) { x, tag => x.0.tags.has(tag) }
+        .where_some(f.tag) { x, tag => vein.pg.has(x.0.tags, tag) }
         .sort({ x => [x.0.id.asc()] })
         .map({ x => Line.of(x.0.id, x.0.title, x.0.state, x.1.get { move p => p.name }, x.0.due, x.0.tags) })
         .sort_by(f.sort, f.dir)

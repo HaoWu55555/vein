@@ -92,12 +92,27 @@ Numbers, `bool`, `str`, `Vec<u8>` (bytes), and `Option` of any type for a column
 | `uuid` | `vein.Uuid` |
 | `timestamptz`, `timestamp` | `std.time.Timestamp`, `std.time.DateTime` |
 | `date`, `time` | `std.time.Date`, `std.time.TimeOfDay` |
-| `numeric` | `vein.Decimal`, not on SQLite |
-| `jsonb` | `vein.Json<T>`, with `text_at` and `contains_json` |
-| `T[]` | `vein.Array<T>`, with `has`, `has_all`, `has_some`, `any_of`; not on SQLite |
+| `jsonb` | `vein.Json<T>`, with `text_at` |
 
-For another type, implement `vein.Cell`. For anything else that SQL can do, write it yourself: values and columns in it stay
-parameters and columns, but nobody checks the text or the type. `vein"length(${p.name})".typed<i64>()`
+SQLite keeps these as text. For another type, implement `vein.Cell`. For anything else that SQL can do, write it yourself: values and
+columns in it stay parameters and columns, but nobody checks the text or the type. `vein"length(${p.name})".typed<i64>()`, and
+`.only_postgres()` after it if SQLite does not have it. In a group, `g.each { move p => p.name }` is the column for an aggregate
+function of your own.
+
+## Only on PostgreSQL
+
+All that `vein` has works on both databases. What only PostgreSQL can do is in a package of its own, `vein.pg`: a program that
+takes only `vein` cannot use any of it by mistake. (Blood 0.0.21 does not check this between members of one workspace.) Where such a
+query does reach SQLite, it fails with `Usage`.
+
+| | |
+|---|---|
+| `vein.pg.Decimal` | `numeric`: exact numbers of any length |
+| `vein.pg.sum_exact(g) { move p => p.price }`, `total_exact` | Exact sums, of a group and in `total` |
+| `vein.pg.Array<T>` | `T[]` |
+| `vein.pg.has(p.tags, "x")`, `has_all`, `has_some`, `size` | Conditions on an array and its length |
+| `vein.pg.any_of(p.id, ids)` | Like `in_list`, but the list can be a parameter of a finished query |
+| `vein.pg.contains_json(p.address, vein.json(part))` | Searching in `jsonb` |
 
 ## Good to know
 
@@ -107,7 +122,7 @@ parameters and columns, but nobody checks the text or the type. `vein"length(${p
 - A column that may be missing has no `eq`, because a comparison with NULL is neither true nor false: the compiler says "no impl of
   the required trait for this type". `p.nick.known().eq("x")` compares it, and does not hold where it is missing.
 - After a left join the right side is `x.1.get { move t => t.name }`, or `flat` for a column that may be missing anyway.
-- An enum in a condition is `vein.value(State.Done)`. An array written there needs its type: `vein.Array<str> { items: ["a"] }`.
+- An enum in a condition is `vein.value(State.Done)`. An array written there needs its type: `vein.pg.Array<str> { items: ["a"] }`.
 - `vein.ready` finishes a query for a `const`, and `vein.stmt` one with parameters. What is wrong with one, such as the parameters of
   another struct, then stops the build. A query that is run without them fails with `Usage`.
 - A table is named after its struct (`OrderLine` is `order_line`) unless `@vein.Table(name: "...")` says otherwise. Names are always
@@ -132,6 +147,7 @@ inserts from a query, arrays of more than one dimension, a schema before the nam
 |---|---|
 | `vein/text_tests.blood` | The SQL of each kind of query, letter by letter |
 | `vein/types_tests.blood`, `vein/sqlite_tests.blood` | Reading and writing values, and queries on SQLite |
+| `pg/pg_tests.blood` | The same for `vein.pg`, and that SQLite is refused |
 | `live/` | Changes, types and choices on a real database, and random queries that must give the same rows as plain lists |
 | `checks/example.sh` | The example app, and all that it prints |
 | `checks/refusals.mjs` | Wrong programs, and what the compiler says about each; the example above must compile |

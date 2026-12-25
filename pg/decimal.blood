@@ -1,0 +1,97 @@
+/// Exact numbers.
+namespace vein.pg
+
+/// An exact number of any length, kept as its digits. SQLite would round it, so it is refused there with `Usage`. Compute with it in the database, or take `to_f64`.
+pub struct Decimal { priv digits: str }
+
+/// Reads `-12.50`. The digits after the point stay as they are.
+pub fn Decimal.parse(s: str) -> Decimal fails { std.Malformed } {
+    let n = s.len()
+    let i: u64 = if n > 0 && s.byte(0) == '-' { 1 } else { 0 }
+    let before: u64 = 0
+    let after: u64 = 0
+    let point = false
+    while i < n {
+        let c = s.byte(i)
+        if c == '.' && !point {
+            point = true
+        } else if c >= '0' && c <= '9' {
+            if point { after += 1 } else { before += 1 }
+        } else {
+            fail std.Malformed { at: i }
+        }
+        i += 1
+    }
+    if before == 0 || (point && after == 0) { fail std.Malformed { at: n } }
+    Decimal { digits: s.clone() }
+}
+
+/// A whole number, or `cents` with two digits after the point: `Decimal.of(1250, 2)` is 12.50.
+pub fn Decimal.of(units: i64, places: u64) -> Decimal {
+    let digits = std.text.show(units)
+    let minus = digits.starts_with("-")
+    let all = if minus { digits[1..].clone() } else { digits }
+    while all.len() <= places { all = "0$all" }
+    let cut = all.len() - places
+    let number = if places == 0 { all } else { "${all[0..cut]}.${all[cut..]}" }
+    Decimal { digits: if minus { "-$number" } else { number } }
+}
+
+/// The nearest float.
+pub fn Decimal.to_f64(d: Decimal) -> f64 { std.num.parse_f64(d.digits) ?? 0.0 }
+
+/// Without zeros that say nothing.
+priv fn Decimal.plain(d: Decimal) -> str {
+    let minus = d.digits.starts_with("-")
+    let from_: u64 = if minus { 1 } else { 0 }
+    let to = d.digits.len()
+    if d.digits.contains(".") {
+        while d.digits.byte(to - 1) == '0' { to -= 1 }
+        if d.digits.byte(to - 1) == '.' { to -= 1 }
+    }
+    while from_ + 1 < to && d.digits.byte(from_) == '0' && d.digits.byte(from_ + 1) != '.' { from_ += 1 }
+    let rest = d.digits[from_..to].clone()
+    if minus && rest != "0" { "-$rest" } else { rest }
+}
+
+/// 1.5 and 1.50 are equal.
+impl std.Eq for Decimal { fn eq(a: Decimal, b: Decimal) -> bool { a.plain() == b.plain() } }
+impl std.Show for Decimal { fn show(x: Decimal, mut s: str) { s.push(x.digits) } }
+
+impl vein.Cell for Decimal {
+    fn to_val(x: Decimal) -> sql.Val fails { sql.Error } { postgres_text(x.digits) }
+    fn from_val(v: sql.Val) -> Decimal fails { sql.Error } {
+        let s = text_of(v)?
+        Decimal.parse(s) catch { std.Malformed { .. } => fail sql.Error.Decode }
+    }
+}
+impl vein.Plain for Decimal {}
+impl vein.Number for Decimal {}
+impl vein.Operand<Decimal> for Decimal { fn expr(x: Decimal) -> vein.Expr<Decimal> { vein.value(x) } }
+impl vein.Hole for Decimal { fn put(x: Decimal, mut b: vein.RawBuilder) { b.expr(vein.value(x)) } }
+impl vein.Row for Decimal { fn decode(r: sql.Record) -> Decimal fails { sql.Error } { vein.internal.cell<Decimal>(r, 0)? } }
+impl vein.Element for Decimal {
+    fn write(x: Decimal) -> Option<str> fails { sql.Error } { .Some(x.digits.clone()) }
+    fn read(s: Option<str>) -> Decimal fails { sql.Error } {
+        let .Some(digits) = s else { fail sql.Error.Decode }
+        vein.Cell.from_val(sql.Val.Text(digits.clone()))?
+    }
+}
+
+/// The exact sum of a group, also of whole numbers: `vein.pg.sum_exact(g) { move p => p.price }`.
+pub fn sum_exact<S: vein.Cols, T: vein.Number>(g: vein.Group<S>, f: (move S) -> vein.Expr<T>) -> vein.Expr<Decimal> {
+    vein"CAST(SUM(${g.each(f)}) AS NUMERIC)".typed<Decimal>().only_postgres()
+}
+
+/// The exact sum of all rows, missing when there are none: `vein.pg.total_exact(t) { move p => p.price }`.
+pub fn total_exact<S: vein.Cols, T: vein.Number>(t: vein.Total<S>, f: (move S) -> vein.Expr<T>) -> vein.Expr<Option<Decimal>> {
+    vein"CAST(SUM(${t.each(f)}) AS NUMERIC)".typed<Option<Decimal>>().only_postgres()
+}
+
+/// A value that only PostgreSQL has, as text of a type that it finds out itself. vein refuses it on SQLite.
+priv fn postgres_text(s: str) -> sql.Val { sql.ext(.Postgres, 0, false, std.bytes.of_str(s)) }
+
+priv fn text_of(v: sql.Val) -> str fails { sql.Error } {
+    let .Text(s) = v else { fail sql.Error.Decode }
+    s.clone()
+}

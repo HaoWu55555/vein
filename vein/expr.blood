@@ -252,6 +252,12 @@ pub fn RawBuilder.finish(move b: RawBuilder) -> Raw { Raw { pieces: b.pieces.clo
 /// The SQL as an expression whose value is a `T`.
 pub fn Raw.typed<T>(r: Raw) -> Expr<T> { Expr<T> { pieces: r.pieces.clone(), hold: .Or } }
 
+/// Marks SQL that only PostgreSQL understands: on SQLite, a query with it fails with `Usage` before it is sent.
+pub fn Expr.only_postgres<T>(move e: Expr<T>) -> Expr<T> {
+    e.pieces.push(.NotSqlite)
+    e
+}
+
 impl Hole for bool { fn put(x: bool, mut b: RawBuilder) { b.expr(value(x)) } }
 impl Hole for i8 { fn put(x: i8, mut b: RawBuilder) { b.expr(value(x)) } }
 impl Hole for i16 { fn put(x: i16, mut b: RawBuilder) { b.expr(value(x)) } }
