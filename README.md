@@ -139,8 +139,16 @@ query does reach SQLite, it fails with `Usage`.
 
 ## Asking questions of data
 
-`bun notes/watch.ts [FILE]` runs the queries in `notes/cells.blood` and prints their rows, again on every save, like a notebook. `FILE`
-is a SQLite database; without it there are some sample rows. An edited query takes a few seconds.
+`bun notes/watch.ts [FILE]` shows the rows of the queries in `notes/cells.blood` on a page that is always up to date, like a notebook.
+`FILE` is a SQLite database, which is only read; without it there are some sample rows. It needs Bun.
+
+| What changes | What happens |
+|---|---|
+| A slider or a choice: `let age = page.int("age", 18, min: 0, max: 100)`, `page.float`, `page.text` | The cells run again, without building: some milliseconds |
+| The rows in `FILE`, by another program | The same |
+| The code, on the page or in another editor | It is saved when typing pauses, and built again in a few seconds. While it does not compile, the last rows stay |
+
+Rows need `@derive(std.Json)`. In a terminal, `blood run notes.main -- [FILE] --set age=30` prints the same.
 
 ## Not there
 

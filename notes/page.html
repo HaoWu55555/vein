@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vein notes</title>
+<style>
+:root { color-scheme: light dark; --page: light-dark(#eef1ef, #151a18); --paper: light-dark(#fff, #1e2523); --ink: light-dark(#1b2a26, #e3ebe8); --soft: light-dark(#5a6b66, #9bada7);
+  --line: light-dark(#d5ddda, #35403c); --ask: light-dark(#0b6b57, #6fd3ba); --fresh: light-dark(#cdebe1, #2b5347); --bad: light-dark(#a8321f, #ff9d88) }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, sans-serif }
+header { position: sticky; top: 0; z-index: 1; background: var(--paper); border-bottom: 1px solid var(--line); padding: 12px 20px }
+.bar { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline }
+#file { font-weight: 600; overflow-wrap: anywhere } #state { margin-left: auto; color: var(--soft); font-variant-numeric: tabular-nums }
+#state.failed { color: var(--bad); font-weight: 600 }
+#knobs { display: flex; flex-wrap: wrap; gap: 12px 28px } #knobs:not(:empty) { margin-top: 10px }
+.knob { display: grid; grid-template-columns: auto auto 1fr; gap: 0 10px; align-items: baseline; width: 230px }
+.knob output { font-weight: 600; font-variant-numeric: tabular-nums } .knob input, .knob select { grid-column: 1 / -1; width: 100%; accent-color: var(--ask); font: inherit }
+.knob button { justify-self: end; background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--ask); text-decoration: underline; cursor: pointer }
+.knob button[hidden] { display: block; visibility: hidden }
+:focus-visible { outline: 2px solid var(--ask); outline-offset: 2px }
+pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, Menlo, monospace }
+.error { color: var(--bad) } header .error:not(:empty) { margin-top: 10px; max-height: 45vh; overflow: auto }
+#both { display: grid; gap: 20px; padding: 20px; max-width: 1100px; margin: 0 auto }
+main { display: grid; gap: 20px; align-content: start; min-width: 0 }
+.plain { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--ask); text-decoration: underline; cursor: pointer }
+#code { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; min-width: 0; display: flex; flex-direction: column; overflow: hidden; height: 60vh }
+#code[hidden], #clash[hidden] { display: none } #code:focus-within { border-color: var(--ask) }
+#code > .bar { padding: 8px 14px; border-bottom: 1px solid var(--line) } #saved { margin-left: auto }
+@media (min-width: 1000px) {
+  #both.editing { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); max-width: none }
+  #both.editing #code { position: sticky; top: calc(var(--top, 90px) + 20px); height: calc(100vh - var(--top, 90px) - 40px) }
+}
+#sheet { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: auto 1fr; align-content: start }
+#sheet pre, #text { font: 13px/20px ui-monospace, Menlo, monospace; white-space: pre; overflow-wrap: normal; tab-size: 4; margin: 0; padding: 10px 12px }
+#lines { position: sticky; left: 0; z-index: 1; background: var(--paper); color: var(--soft); text-align: right; user-select: none }
+#lines span, #colors .line { display: block; min-height: 20px } #lines .wrong, #colors .wrong { background: light-dark(#fbe3de, #55302a) } #lines .wrong { color: var(--bad); font-weight: 700 }
+#paper { position: relative; min-width: max-content } #colors { pointer-events: none }
+#text { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; resize: none; overflow: hidden; background: none; color: transparent; caret-color: var(--ink); outline: none }
+.word { color: light-dark(#7a3e9d, #c9a0e4) } .string { color: light-dark(#0b6b57, #8fd6b8) } .digit { color: light-dark(#a3550c, #f0b377) } .remark { color: var(--soft) }
+#where:not(:empty) { border-top: 1px solid var(--line); padding: 10px 14px; max-height: 35%; overflow: auto; flex: none }
+#clash { border-bottom: 1px solid var(--line); padding: 10px 14px; color: var(--bad) }
+section { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; min-width: 0 }
+section .bar { justify-content: space-between } h2 { margin: 0; font-size: 17px } small { color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums }
+.rows { overflow: auto; max-height: 420px; margin: 8px 0 } table { border-collapse: collapse; font-variant-numeric: tabular-nums }
+th { position: sticky; top: 0; background: var(--paper); color: var(--soft); font-weight: 500; text-align: left } th, td { padding: 3px 24px 3px 0; vertical-align: top } .number { text-align: right }
+td { border-top: 1px solid var(--line) } .none { color: var(--soft) }
+tr.fresh td { animation: fresh 1.2s ease-out } @keyframes fresh { from { background: var(--fresh) } }
+summary { color: var(--soft); font-size: 13px; cursor: pointer }
+@media (prefers-reduced-motion: reduce) { tr.fresh td { animation: none } }
+</style>
+<header>
+  <div class="bar"><span id="file">vein notes</span><span id="state" role="status">connecting</span><button id="toggle" class="plain" type="button">Hide code</button></div>
+  <pre id="wrong" class="error"></pre>
+  <div id="knobs"></div>
+</header>
+<div id="both" class="editing">
+  <div id="code">
+    <div class="bar"><strong>cells.blood</strong><small id="saved" role="status"></small></div>
+    <div id="clash" role="alert" hidden>The file was changed elsewhere while you were typing. <button class="plain" type="button" id="theirs">Load the file</button> or <button class="plain" type="button" id="mine">keep mine</button></div>
+    <div id="sheet"><pre id="lines" aria-hidden="true"></pre><div id="paper"><pre id="colors" aria-hidden="true"></pre><textarea id="text" aria-label="Code of the cells. Escape leaves it." spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea></div></div>
+    <pre id="where" class="error"></pre>
+  </div>
+  <main></main>
+</div>
+<script>
+const $ = (id) => document.getElementById(id), main = document.querySelector('main')
+const make = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e }
+// Whole numbers that JavaScript would round stay as they were written.
+const read = (line) => JSON.parse(line, (_, v, c) => typeof v === 'number' && Number.isInteger(v) && !Number.isSafeInteger(v) && c?.source ? c.source : v)
+const isNumber = (v) => typeof v === 'number' || (typeof v === 'string' && /^-?\d{16,}$/.test(v))
+const shown = (v) => v === null || v === undefined ? '–' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+
+let socket, build = {}, run = {}
+const send = (name, value) => { if (socket.readyState === 1) socket.send(JSON.stringify({ name, value })) }
+
+const knobs = new Map()
+function knob(k) {
+  const name = k.knob ?? k.choice, shape = JSON.stringify([k.min, k.max, k.whole, k.options])
+  let it = knobs.get(name)
+  if (it?.shape !== shape) {
+    const input = k.options?.length ? make('select', {}, ...k.options.map((o) => make('option', { value: o, textContent: o })))
+      : make('input', k.options ? { type: 'text' } : { type: 'range', min: k.min, max: k.max, step: k.whole ? 1 : 'any' })
+    input.id = `knob-${name}`
+    const out = make('output'), reset = make('button', { type: 'button', textContent: 'reset' })
+    it = { shape, input, out, reset, box: make('div', { className: 'knob' }, make('label', { htmlFor: input.id, textContent: name }), out, reset, input) }
+    const now = () => k.options ? input.value : String(+(+input.value).toPrecision(6))
+    input.oninput = () => { if (!k.options) out.value = now(); it.sent = now(); send(name, it.sent) }
+    reset.onclick = () => { it.sent = undefined; send(name, null) }
+    knobs.set(name, it)
+  }
+  const value = String(k.value)
+  // An answer to an older value must not move the slider back under the hand.
+  if (it.sent === undefined || it.sent === value || document.activeElement !== it.input) { it.input.value = value; it.sent = undefined; if (!k.options) it.out.value = value }
+  it.reset.hidden = k.value === k.initial
+  return it.box
+}
+
+const cells = new Map()
+function cell(c, key) {
+  let it = cells.get(key)
+  if (!it) {
+    it = { title: make('h2'), note: make('small'), rows: make('div', { className: 'rows', tabIndex: 0 }), sql: make('pre') }
+    it.box = make('section', {}, make('div', { className: 'bar' }, it.title, it.note), it.rows, make('details', {}, make('summary', { textContent: 'SQL' }), it.sql))
+    cells.set(key, it)
+  }
+  it.title.textContent = c.cell
+  it.sql.textContent = c.sql
+  if (c.error) { it.note.textContent = ''; it.rows.replaceChildren(make('pre', { className: 'error', textContent: c.error })); it.before = undefined; return it.box }
+  it.note.textContent = `${c.more ? `first ${c.rows.length} rows` : c.rows.length === 1 ? '1 row' : `${c.rows.length} rows`}, ${c.ms.toFixed(c.ms < 10 ? 1 : 0)} ms`
+  const texts = c.rows.map((r) => JSON.stringify(r)), same = it.before && texts.length === it.before.length && texts.every((t, i) => t === it.before[i])
+  if (same) return it.box
+  const old = it.before && new Set(it.before)
+  it.before = texts
+  if (!c.rows.length) { it.rows.replaceChildren(make('span', { className: 'none', textContent: 'no rows' })); return it.box }
+  const plain = (r) => r === null || typeof r !== 'object' || Array.isArray(r) ? { value: r } : r
+  const list = c.rows.map(plain), names = [...new Set(list.flatMap(Object.keys))]
+  const numeric = names.map((n) => list.some((r) => isNumber(r[n])) && list.every((r) => r[n] == null || isNumber(r[n])))
+  const side = (i) => numeric[i] ? 'number' : ''
+  it.rows.replaceChildren(make('table', {},
+    make('thead', {}, make('tr', {}, ...names.map((n, i) => make('th', { textContent: n, className: side(i) })))),
+    make('tbody', {}, ...list.map((r, j) => make('tr', { className: old && !old.has(texts[j]) ? 'fresh' : '' }, ...names.map((n, i) => make('td', { textContent: shown(r[n]), className: side(i) })))))))
+  return it.box
+}
+
+/** Puts `boxes` into `into`, and leaves alone what is in its place: moving a slider in the page would let go of it. */
+function place(into, boxes) {
+  boxes.forEach((b, i) => { if (into.children[i] !== b) into.insertBefore(b, into.children[i] ?? null) })
+  while (into.children.length > boxes.length) into.lastChild.remove()
+}
+
+function draw() {
+  const s = $('state')
+  s.className = build.state === 'failed' ? 'failed' : ''
+  s.textContent = build.state === 'building' ? 'building…' : build.state === 'failed' ? 'does not compile: these are the last rows'
+    : `built in ${build.seconds?.toFixed(1)} s${run.ms === undefined ? '' : `, ran in ${run.ms.toFixed(0)} ms`}`
+  const wrong = [build.error, run.error].filter(Boolean).join('\n\n'), beside = !$('code').hidden
+  $('wrong').textContent = beside ? '' : wrong
+  $('where').textContent = beside ? wrong : ''
+  mark()
+}
+
+function results() {
+  const all = run.lines.map(read), times = {}
+  place($('knobs'), all.filter((x) => 'knob' in x || 'choice' in x).map(knob))
+  place(main, all.filter((x) => 'cell' in x).map((c) => cell(c, `${c.cell}/${times[c.cell] = (times[c.cell] ?? 0) + 1}`)))
+}
+
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/live`)
+  socket.onmessage = ({ data }) => {
+    const m = JSON.parse(data)
+    if (m.kind === 'hello') {
+      // Rows of another file are of no use.
+      if ($('file').textContent !== m.file) { run = {}; place(main, []); place($('knobs'), []) }
+      $('file').textContent = m.file
+      return
+    }
+    if (m.kind === 'code') { received(m.text); return }
+    // The error stays while the next build runs, so that the page does not jump.
+    if (m.kind === 'build') build = m.state === 'building' ? { ...build, state: 'building' } : m
+    else { run = m; if (m.lines.length || !m.error) results() }
+    draw()
+  }
+  socket.onclose = () => { sent = undefined; $('state').className = 'failed'; $('state').textContent = 'watch.ts is not running'; setTimeout(connect, 1000) }
+}
+</script>
+<script src="editor.js"></script>
+<script>connect()</script>
+</html>

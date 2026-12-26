@@ -1,0 +1,105 @@
+/// What the cells are written with: values that can be changed while they run, and queries whose rows are shown.
+namespace notes
+
+const MOST: u64 = 200
+
+/// Where the cells put what they show: words for a terminal, or a line of JSON for each thing, for the page of watch.ts.
+struct Page {
+    json: bool
+    /// Values given with `--set`, by name.
+    given: Vec<(str, str)>
+    /// Whether a query failed.
+    failed: bool
+}
+
+/// A value that can be changed without building again.
+@derive(std.Json)
+struct Knob { knob: str, value: f64, initial: f64, min: f64, max: f64, whole: bool }
+
+@derive(std.Json)
+struct Choice { choice: str, value: str, initial: str, options: Vec<str> }
+
+@derive(std.Json)
+struct Cell<R> { cell: str, sql: str, ms: f64, more: bool, rows: Vec<R> }
+
+@derive(std.Json)
+struct Broken { cell: str, sql: str, error: str }
+
+/// Prints a line. If nobody can read it any more, says so where errors go.
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { e => std.sys.Stdio.eprintln("cannot print: ${std.text.show(e)}") } }
+
+/// What was given for `name`; the last one counts.
+fn Page.asked(p: Page, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for (n, v) in p.given { if n == name { found = .Some(v.clone()) } }
+    found
+}
+
+fn refuse(name: str, given: str, wanted: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$name cannot be $given: it takes $wanted") }
+
+/// What a value may be. Written as `min: 0, max: 100` at the end of a call.
+@derive(Copy)
+struct Whole { min: i64, max: i64 }
+@derive(Copy)
+struct Real { min: f64, max: f64 }
+
+/// A whole number from `min` to `max`, with a slider on the page. `--set name=20` changes it in a terminal.
+fn Page.int(p: Page, name: str, initial: i64, span: Whole) -> i64 needs { std.sys.Stdio } {
+    let Whole { min, max } = span
+    let value = initial
+    if p.asked(name) is .Some(given) {
+        let x = std.num.parse_i64(given) ?? min - 1
+        if x >= min && x <= max { value = x } else { refuse(name, given, "whole numbers from $min to $max") }
+    }
+    if p.json { say(std.json.encode(Knob { knob: name.clone(), value: value.to_f64(), initial: initial.to_f64(), min: min.to_f64(), max: max.to_f64(), whole: true })) }
+    value
+}
+
+/// A number from `min` to `max`, with a slider on the page.
+fn Page.float(p: Page, name: str, initial: f64, span: Real) -> f64 needs { std.sys.Stdio } {
+    let Real { min, max } = span
+    let value = initial
+    if p.asked(name) is .Some(given) {
+        let x = std.num.parse_f64(given) ?? min - 1.0
+        if x >= min && x <= max { value = x } else { refuse(name, given, "numbers from $min to $max") }
+    }
+    if p.json { say(std.json.encode(Knob { knob: name.clone(), value, initial, min, max, whole: false })) }
+    value
+}
+
+/// One of `options`, or any text when there are none.
+fn Page.text(p: Page, name: str, initial: str, options: Vec<str>) -> str needs { std.sys.Stdio } {
+    let value = initial.clone()
+    if p.asked(name) is .Some(given) {
+        if options.is_empty() || options.contains(given) { value = given.clone() } else { refuse(name, given, "one of ${std.text.show(options)}") }
+    }
+    if p.json { say(std.json.encode(Choice { choice: name.clone(), value: value.clone(), initial: initial.clone(), options: options.clone() })) }
+    value
+}
+
+/// A cell: a title and the first rows of a query. When the query fails, the other cells still run.
+fn Page.show<R: vein.Row + std.Json>(mut p: Page, title: str, move q: vein.Query<R>) needs { sql.Db, std.sys.Stdio } {
+    let text = q.text(sql.Db.dialect()) catch { e => "no SQL: ${std.text.show(e)}" }
+    let start = std.perf.now_ns()
+    try {
+        let rows = q.limit(MOST + 1).all()?
+        let ms = (std.perf.now_ns() - start).to_f64() / 1000000.0
+        let more = rows.len() > MOST
+        rows.truncate(MOST)
+        if p.json {
+            say(std.json.encode(Cell<R> { cell: title.clone(), sql: text, ms, more, rows }))
+        } else {
+            say("\n## $title")
+            for r in rows { say("  ${std.json.encode(r)}") }
+            if rows.is_empty() { say("  no rows") }
+            if more { say("  ... and more") }
+        }
+    } catch { e => {
+        p.failed = true
+        if p.json {
+            say(std.json.encode(Broken { cell: title.clone(), sql: text, error: std.text.show(e) }))
+        } else {
+            say("\n## $title\n  failed: ${std.text.show(e)}\n  $text")
+        }
+    } }
+}

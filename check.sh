@@ -6,7 +6,7 @@ job() { local name=$1; shift; names="$names $name"; ( "$@" > "$out/$name" 2>&1; 
 blood check || exit 1
 blood build live.main -o build/live || exit 1
 blood build tasks.main -o build/tasks || exit 1
-job lint blood lint $(ls vein/*.blood pg/*.blood live/*.blood example/*.blood | grep -v -e _tests -e package.blood)
+job lint blood lint $(ls vein/*.blood pg/*.blood live/*.blood example/*.blood notes/*.blood | grep -v -e _tests -e package.blood)
 job text blood test vein/text_tests.blood vein/derive_tests.blood
 job types blood test vein/types_tests.blood
 job pg blood test pg/pg_tests.blood

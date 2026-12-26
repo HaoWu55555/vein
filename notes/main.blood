@@ -1,0 +1,53 @@
+/// `notes [FILE] [--set NAME=VALUE]... [--json]`: runs the cells on a SQLite file, or on sample rows in memory.
+namespace notes
+
+/// The words after the program's name, or what is wrong with them.
+fn read(args: Vec<str>) -> (Page, str) fails { Wrong } {
+    let page = Page { json: false, given: [], failed: false }
+    let file = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--json" {
+            page.json = true
+        } else if a == "--set" {
+            if i >= args.len() { fail Wrong.Args("--set needs NAME=VALUE") }
+            let set = args[i].split_once("=") catch { _ => fail Wrong.Args("--set needs NAME=VALUE, not ${args[i]}") }
+            page.given.push((set.before.clone(), set.after.clone()))
+            i += 1
+        } else if file.is_empty() && !a.starts_with("--") {
+            file = a
+        } else {
+            fail Wrong.Args("what is $a? notes [FILE] [--set NAME=VALUE]... [--json]")
+        }
+    }
+    (page, file)
+}
+
+enum Wrong { Args(str) }
+
+fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Wrong, sql.Error } {
+    let (page, file) = read(args)?
+    if file.is_empty() {
+        provide { sql.sqlite.Memory } {
+            sample()?
+            cells(mut page)
+        }
+    } else {
+        // Opening a file that is not there would make an empty one.
+        let there = std.sys.Fs.exists(file) catch { e => fail Wrong.Args("cannot look for $file: ${std.text.show(e)}") }
+        if !there { fail Wrong.Args("there is no file $file") }
+        provide { sql.sqlite.Open(file, .{}) } { provide { sql.ReadOnly } { cells(mut page) } }
+    }
+    if page.failed { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run(std.os.args()) catch {
+            Wrong.Args(s) => { std.sys.Stdio.eprintln(s); 2 }
+            e => { std.sys.Stdio.eprintln("failed: ${std.text.show(e)}"); 1 }
+        }
+    }
+}
