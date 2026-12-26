@@ -1,0 +1,47 @@
+namespace why
+
+fn begin() needs { sql.Db, std.sys.Clock } fails { sql.Error, Refused } {
+    if sql.scalar<i64>("SELECT count(*) FROM information_schema.tables WHERE table_name = 'invoice'", [])? == 0 {
+        setup()?
+        seed(today())?
+    }
+}
+
+fn serve(port: u16) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    let listener = http.listen_on(http.LOOPBACK, port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    std.sys.Stdio.eprintln("http://localhost:$port")
+    http.serve_on_signals(listener, signals, http.ServeOptions { drain_ms: 1000 }, { _ => .Continue })?
+}
+
+fn failed(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("stopped: $what")
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 {
+            std.sys.Stdio.eprintln("why PORT-OF-THE-DATABASE PORT FOLDER-OF-THE-PAGE")
+            return 2
+        }
+        let database = std.num.parse_u16(args[0]) ?? 0
+        let port = std.num.parse_u16(args[1]) ?? 0
+        let config = pg.Config { host: "127.0.0.1", port: database, user: "postgres", database: "postgres", sslmode: .Disable }
+        try {
+            provide { sql.pg.Open(sql.pg.PoolConfig.from_pg(config)), Api.Live(args[2].clone()), Api.Http.App } {
+                begin()?
+                serve(port)?
+            }
+            0
+        } catch {
+            std.sys.IoError { path, kind } => failed("$path $kind")
+            Refused { why } => failed("$why")
+            sql.Error.Connection => failed("no database answers there")
+            _ => failed("the database or the routes are not as they should be")
+        }
+    }
+}

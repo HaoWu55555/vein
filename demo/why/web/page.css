@@ -1,0 +1,42 @@
+:root { color-scheme: light dark; --page: light-dark(#eef1ef, #151a18); --paper: light-dark(#fff, #1e2523); --ink: light-dark(#1b2a26, #e3ebe8); --soft: light-dark(#5a6b66, #9bada7);
+  --line: light-dark(#d5ddda, #35403c); --ask: light-dark(#0b6b57, #6fd3ba); --tint: light-dark(#e6f2ee, #22332e); --bad: light-dark(#a8321f, #ff9d88) }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif }
+#root { max-width: 1120px; margin: 0 auto; padding: 32px 20px 64px }
+button, input { font: inherit; color: inherit }
+button { cursor: pointer }
+:focus-visible { outline: 2px solid var(--ask); outline-offset: 2px }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 16px; margin-bottom: 24px }
+h1 { margin: 0; font-size: 32px; line-height: 1.2 }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+legend { float: left; margin-right: 8px; color: var(--soft) }
+fieldset button { border: 1px solid var(--line); background: var(--paper); border-radius: 8px; padding: 6px 12px }
+fieldset button[aria-pressed=true] { background: var(--ink); color: var(--page); border-color: var(--ink) }
+small { margin-left: 6px; opacity: .75; font-size: 13px }
+main { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 20px; align-items: start }
+article { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 20px }
+article header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 12px; color: var(--soft); font-size: 14px }
+h2 { margin: 0; font-size: 18px; color: var(--ink) }
+table { width: 100%; margin: 12px 0; border-collapse: collapse; font-variant-numeric: tabular-nums }
+td { padding: 4px 0 } td:last-child { text-align: right }
+dl { margin: 0; padding-top: 12px; border-top: 1px solid var(--line); display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: baseline }
+dt { color: var(--soft) } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
+dt.total { color: var(--ink); font-weight: 600 } dd.total .value { font-size: 24px; font-weight: 600; line-height: 1.2 }
+.value { background: none; border: 0; padding: 0 }
+.value i { font: 13px system-ui; margin-left: 8px; color: var(--ask); text-decoration: underline; text-underline-offset: 3px }
+.more { background: none; border: 0; padding: 0; font-size: 13px; color: var(--ask); text-decoration: underline; text-underline-offset: 3px }
+.answer { text-align: left; background: var(--tint); border-radius: 8px; padding: 10px 12px; margin: 6px 0; font-size: 15px; font-weight: 400 }
+.answer .answer { background: var(--paper) }
+.answer p { margin: 0 } .answer .at { color: var(--soft); font-size: 13px }
+blockquote { margin: 6px 0 0; font-style: italic }
+ul { list-style: none; margin: 6px 0 0; padding: 0 } li { padding: 4px 0 }
+.step { display: flex; gap: 8px; align-items: baseline } .step b { margin-left: auto; font-variant-numeric: tabular-nums }
+.mark { color: var(--ask); font-weight: 700 } .fails .mark, .fails .step > span { color: var(--bad) }
+footer { margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px }
+footer .why:has(.answer) { flex-basis: 100% }
+.act { background: var(--ink); color: var(--page); border: 0; border-radius: 8px; padding: 8px 14px }
+form { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px; align-items: end }
+label { font-size: 14px; color: var(--soft); display: grid; gap: 4px } label.note { flex: 1 1 160px }
+input { width: 100%; background: var(--page); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px }
+.error { color: var(--bad) }
+@media (max-width: 560px) { legend { width: 100% } fieldset button { padding: 6px 9px } small { margin-left: 4px } }

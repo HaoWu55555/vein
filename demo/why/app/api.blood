@@ -1,0 +1,106 @@
+/// What the page can ask for.
+namespace why
+
+impl http.Status for Refused {
+    fn status(e: Refused) -> u16 { match e.why { .NoSuchInvoice => 404, .NotAllowed => 403, .NotNow => 409, .BadNumber => 422, .Broken => 500 } }
+}
+
+@derive(std.Json)
+pub struct Card { pub id: i64, pub customer: str, pub state: str, pub ordered: str, pub discount: i64, pub shipping: i64, pub total: i64, pub can_refund: bool, pub lines: Vec<Item> }
+
+@derive(std.Json)
+pub struct Item { pub what: str, pub count: i64, pub amount: i64 }
+
+@derive(std.Json)
+pub struct Discount { pub percent: i64, pub note: str = "" }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/api/invoices")
+    @http.headers(viewer: "X-Viewer")
+    fn all(viewer: i64) -> Vec<Card> fails { Refused }
+
+    @http.get(path: "/api/invoices/{id}/why/{what}")
+    @http.headers(viewer: "X-Viewer")
+    fn explain(id: i64, what: str, viewer: i64) -> Answer fails { Refused }
+
+    @http.post(path: "/api/invoices/{id}/discount")
+    @http.headers(viewer: "X-Viewer")
+    fn discount(id: i64, viewer: i64, change: Discount) -> () fails { Refused }
+
+    @http.post(path: "/api/invoices/{id}/pay")
+    @http.headers(viewer: "X-Viewer")
+    fn pay_it(id: i64, viewer: i64) -> () fails { Refused }
+
+    @http.post(path: "/api/invoices/{id}/refund")
+    @http.headers(viewer: "X-Viewer")
+    fn refund_it(id: i64, viewer: i64) -> () fails { Refused }
+
+    @http.get(path: "/")
+    fn page() -> http.With<Vec<u8>> fails { Refused }
+
+    @http.get(path: "/{file}")
+    fn file(file: str) -> http.With<Vec<u8>> fails { Refused }
+}
+
+/// The details are for our log; the page only hears that something broke.
+fn broken(e: sql.Error) -> Refused needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ERROR: $e")
+    Refused { why: .Broken }
+}
+
+/// There is no sign-in: the page says who is looking, and is believed. A real app must know it from a session.
+fn viewer_of(id: i64) -> Person needs { sql.Db, std.sys.Stdio } fails { Refused } {
+    let found = person(id) catch { e => fail broken(e) }
+    found ?? fail Refused { why: .NotAllowed }
+}
+
+fn sent(folder: str, name: str, type: str) -> http.With<Vec<u8>> needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.sys.Fs.read(std.path.join(folder, name)) catch { _ => fail Refused { why: .NoSuchInvoice } }
+    http.With.ok(bytes).with_header("Content-Type", type).with_header("Cache-Control", "no-store")
+}
+
+pub layer Api.Live(folder: str): Api needs { sql.Db, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    fn all(viewer: i64) -> Vec<Card> fails { Refused } {
+        let p = viewer_of(viewer)?
+        try {
+            let out: Vec<Card> = []
+            for i in invoices(p, today())? {
+                let items: Vec<Item> = []
+                for l in lines(i.id)? { items.push(Item { what: l.what.clone(), count: l.count, amount: l.count * l.price }) }
+                out.push(Card { id: i.id, customer: i.customer.clone(), state: vein.Enum.label(i.state), ordered: "${i.ordered}", discount: i.discount, shipping: i.shipping, total: i.total, can_refund: i.can_refund, lines: items })
+            }
+            out
+        } catch { e => fail broken(e) }
+    }
+
+    fn explain(id: i64, what: str, viewer: i64) -> Answer fails { Refused } {
+        let p = viewer_of(viewer)?
+        try { why(p, id, what, today())? } catch { Refused { why } => fail Refused { why }, e => fail broken(e) }
+    }
+
+    fn discount(id: i64, viewer: i64, change: Discount) -> () fails { Refused } {
+        let p = viewer_of(viewer)?
+        try { set_discount(p, id, change.percent, change.note)? } catch { Refused { why } => fail Refused { why }, e => fail broken(e) }
+    }
+
+    fn pay_it(id: i64, viewer: i64) -> () fails { Refused } {
+        let p = viewer_of(viewer)?
+        try { pay(p, id)? } catch { Refused { why } => fail Refused { why }, e => fail broken(e) }
+    }
+
+    fn refund_it(id: i64, viewer: i64) -> () fails { Refused } {
+        let p = viewer_of(viewer)?
+        try { refund(p, id, today())? } catch { Refused { why } => fail Refused { why }, e => fail broken(e) }
+    }
+
+    fn page() -> http.With<Vec<u8>> fails { Refused } { sent(folder, "index.html", "text/html; charset=utf-8")? }
+
+    fn file(file: str) -> http.With<Vec<u8>> fails { Refused } {
+        match file {
+            "page.js" => sent(folder, file, "text/javascript; charset=utf-8")?
+            "page.css" => sent(folder, file, "text/css; charset=utf-8")?
+            _ => fail Refused { why: .NoSuchInvoice }
+        }
+    }
+}

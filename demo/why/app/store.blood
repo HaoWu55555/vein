@@ -1,0 +1,226 @@
+/// The tables, the rules, and everything that changes them.
+namespace why
+
+@derive(vein.Enum, Copy, Eq, Show)
+pub enum Role { Customer, Support }
+
+@derive(vein.Enum, Copy, Eq, Show)
+pub enum State { Open, Paid, Refunded }
+
+@derive(vein.Table)
+pub struct Person { pub id: i64, pub name: str, pub role: Role }
+
+/// Money is in cents.
+@derive(vein.Table)
+pub struct Invoice { pub id: i64, pub customer_id: i64, pub state: State, pub ordered: std.time.Date, pub discount: i64, pub shipping: i64 }
+
+@derive(vein.Table)
+pub struct Line { pub id: i64, pub invoice_id: i64, pub what: str, pub count: i64, pub price: i64 }
+
+/// Who asked for a change. Each transaction that changes something adds one, and by it the past is told whose change it was.
+@derive(vein.Table)
+pub struct Request { @vein.Table(auto: true) pub id: i64, pub person_id: i64, pub what: str, pub note: str }
+
+@derive(Copy, Eq, Show)
+pub enum Refusal { NoSuchInvoice, NotAllowed, NotNow, BadNumber, Broken }
+
+/// Why something is not done. A struct, so that one arm of a `catch` takes all of them.
+@derive(Copy, Eq, Show)
+pub struct Refused { pub why: Refusal }
+
+pub const REFUND_DAYS: i64 = 30
+
+pub fn setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TYPE role AS ENUM ('customer', 'support');
+        CREATE TYPE state AS ENUM ('open', 'paid', 'refunded');
+        CREATE TABLE person(id bigint PRIMARY KEY, name text NOT NULL, role role NOT NULL);
+        CREATE TABLE invoice(
+            id bigint PRIMARY KEY, customer_id bigint NOT NULL REFERENCES person(id), state state NOT NULL, ordered date NOT NULL,
+            discount bigint NOT NULL CHECK (discount BETWEEN 0 AND 100), shipping bigint NOT NULL
+        );
+        CREATE TABLE line(
+            id bigint PRIMARY KEY, invoice_id bigint NOT NULL REFERENCES invoice(id), what text NOT NULL, count bigint NOT NULL, price bigint NOT NULL
+        );
+        CREATE TABLE request(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, person_id bigint NOT NULL REFERENCES person(id), what text NOT NULL, note text NOT NULL);
+        """)?
+}
+
+// What an invoice comes to, and when it can be refunded. The page, the change and the explanation all use these two lists.
+
+pub struct Part { pub name: str, pub amount: vein.Expr<i64> }
+
+fn items(i: Invoice.Cols) -> vein.Expr<i64> { vein"(SELECT COALESCE(SUM(l.count * l.price), 0)::bigint FROM line AS l WHERE l.invoice_id = ${i.id})".typed<i64>() }
+
+/// The amounts that a total is made of.
+pub fn parts(i: Invoice.Cols) -> Vec<Part> {
+    [
+        Part { name: "items", amount: items(i) }
+        Part { name: "discount", amount: vein"(-((${items(i)} * ${i.discount} + 50) / 100))".typed<i64>() }
+        Part { name: "shipping", amount: i.shipping.clone() }
+    ]
+}
+
+pub fn total(i: Invoice.Cols) -> vein.Expr<i64> {
+    let sum = vein"0::bigint".typed<i64>()
+    for p in parts(i) { sum = sum.plus(p.amount) }
+    sum
+}
+
+pub struct Rule { pub name: str, pub holds: vein.Expr<bool> }
+
+fn days(i: Invoice.Cols, today: std.time.Date) -> vein.Expr<i64> { vein"(${today}::date - ${i.ordered})::bigint".typed<i64>() }
+
+/// What must hold for a refund.
+pub fn refund_rules(i: Invoice.Cols, today: std.time.Date) -> Vec<Rule> {
+    [
+        Rule { name: "paid", holds: i.state.is_not(.Open) }
+        Rule { name: "once", holds: i.state.is_not(.Refunded) }
+        Rule { name: "recent", holds: days(i, today).le(REFUND_DAYS) }
+    ]
+}
+
+fn can_refund(i: Invoice.Cols, today: std.time.Date) -> vein.Expr<bool> {
+    let all: Vec<vein.Expr<bool>> = []
+    for r in refund_rules(i, today) { all.push(r.holds.clone()) }
+    vein.all_of(all)
+}
+
+// Reading.
+
+pub fn today() -> std.time.Date needs { std.sys.Clock } { std.time.utc(std.sys.Clock.wall()).date }
+
+pub fn person(id: i64) -> Option<Person> needs { sql.Db } fails { sql.Error } { Person.all().where({ p => p.id.eq(id) }).map({ p => p.row() }).opt()? }
+
+/// The invoices that `viewer` may see. Every question about an invoice begins here.
+fn seen_by(viewer: Person) -> vein.Select<Invoice.Cols> {
+    if viewer.role == .Support { Invoice.all() } else { Invoice.all().where { i => i.customer_id.eq(viewer.id) } }
+}
+
+@derive(vein.Row)
+pub struct Shown { pub id: i64, pub customer: str, pub state: State, pub ordered: std.time.Date, pub discount: i64, pub shipping: i64, pub total: i64, pub can_refund: bool, pub days: i64 }
+
+fn shown(viewer: Person, today: std.time.Date) -> vein.Query<Shown> {
+    seen_by(viewer).join(Person.all()) { i, p => p.id.eq(i.customer_id) }
+        .sort({ x => [x.0.id.asc()] })
+        .map { x => Shown.of(x.0.id, x.1.name, x.0.state, x.0.ordered, x.0.discount, x.0.shipping, total(x.0), can_refund(x.0, today), days(x.0, today)) }
+}
+
+pub fn invoices(viewer: Person, today: std.time.Date) -> Vec<Shown> needs { sql.Db } fails { sql.Error } { shown(viewer, today).all()? }
+
+pub fn invoice(viewer: Person, id: i64, today: std.time.Date) -> Shown needs { sql.Db } fails { sql.Error, Refused } {
+    for x in invoices(viewer, today)? { if x.id == id { return x.clone() } }
+    fail Refused { why: .NoSuchInvoice }
+}
+
+pub fn lines(invoice: i64) -> Vec<Line> needs { sql.Db } fails { sql.Error } { Line.all().where({ l => l.invoice_id.eq(invoice) }).sort({ l => [l.id.asc()] }).map({ l => l.row() }).all()? }
+
+/// Several values of a row at once, in their order.
+fn together<T>(xs: Vec<vein.Expr<T>>) -> vein.Expr<vein.pg.Array<T>> {
+    let b = vein.begin(0, 0)
+    b.lit("ARRAY[")
+    for i in 0..xs.len() {
+        if i > 0 { b.lit(", ") }
+        b.expr(xs[i])
+    }
+    b.lit("]")
+    b.finish().typed<vein.pg.Array<T>>()
+}
+
+fn texts(move items: Vec<str>) -> vein.Expr<vein.pg.Array<str>> { vein"${vein.pg.array(items).expr()}::text[]".typed<vein.pg.Array<str>>() }
+
+@derive(vein.Row)
+struct Amounts { names: vein.pg.Array<str>, amounts: vein.pg.Array<i64> }
+
+/// Each part of the total with its amount.
+pub fn amounts(id: i64) -> Vec<(str, i64)> needs { sql.Db } fails { sql.Error } {
+    let got = Invoice.all().where({ i => i.id.eq(id) }).map({ i =>
+        let names: Vec<str> = []
+        let all: Vec<vein.Expr<i64>> = []
+        for p in parts(i) { names.push(p.name.clone()); all.push(p.amount.clone()) }
+        Amounts.of(texts(names), together(all))
+    }).one()?
+    let out: Vec<(str, i64)> = []
+    for k in 0..got.names.items.len() { out.push((got.names.items[k].clone(), got.amounts.items[k])) }
+    out
+}
+
+@derive(vein.Row)
+struct Verdicts { names: vein.pg.Array<str>, holds: vein.pg.Array<bool> }
+
+/// Each rule and whether it holds.
+pub fn verdicts(id: i64, today: std.time.Date) -> Vec<(str, bool)> needs { sql.Db } fails { sql.Error } {
+    let got = Invoice.all().where({ i => i.id.eq(id) }).map({ i =>
+        let names: Vec<str> = []
+        let all: Vec<vein.Expr<bool>> = []
+        for r in refund_rules(i, today) { names.push(r.name.clone()); all.push(r.holds.clone()) }
+        Verdicts.of(texts(names), together(all))
+    }).one()?
+    let out: Vec<(str, bool)> = []
+    for k in 0..got.names.items.len() { out.push((got.names.items[k].clone(), got.holds.items[k])) }
+    out
+}
+
+// Changing. Each of these is one transaction with one request in it.
+
+fn ask(who: i64, what: str, note: str) needs { sql.Db } fails { sql.Error } {
+    let _ = Request.insert(Request.New { person_id: who, what: what.clone(), note: note.clone() }).run()?
+}
+
+pub fn set_discount(viewer: Person, id: i64, percent: i64, note: str) needs { sql.Db } fails { sql.Error, Refused } {
+    if viewer.role != .Support { fail Refused { why: .NotAllowed } }
+    if percent < 0 || percent > 100 { fail Refused { why: .BadNumber } }
+    sql.tx { t => provide { sql.InTx(t.id()) } {
+        ask(viewer.id, "changed the discount", note)?
+        if seen_by(viewer).where({ i => i.id.eq(id) }).where({ i => i.state.is(.Open) }).update({ i => [i.discount.set(percent)] }).run()? != 1 { fail Refused { why: .NotNow } }
+    } }?
+}
+
+pub fn pay(viewer: Person, id: i64) needs { sql.Db } fails { sql.Error, Refused } {
+    sql.tx { t => provide { sql.InTx(t.id()) } {
+        ask(viewer.id, "paid", "")?
+        if seen_by(viewer).where({ i => i.id.eq(id) }).where({ i => i.state.is(.Open) }).update({ i => [i.state.to(.Paid)] }).run()? != 1 { fail Refused { why: .NotNow } }
+    } }?
+}
+
+pub fn refund(viewer: Person, id: i64, today: std.time.Date) needs { sql.Db } fails { sql.Error, Refused } {
+    sql.tx { t => provide { sql.InTx(t.id()) } {
+        ask(viewer.id, "refunded it", "")?
+        if seen_by(viewer).where({ i => i.id.eq(id) }).where({ i => can_refund(i, today) }).update({ i => [i.state.to(.Refunded)] }).run()? != 1 { fail Refused { why: .NotNow } }
+    } }?
+}
+
+fn add(who: i64, i: Invoice, lines: Vec<Line>) needs { sql.Db } fails { sql.Error } {
+    sql.tx { t => provide { sql.InTx(t.id()) } {
+        ask(who, "wrote the invoice", "")?
+        let _ = Invoice.insert(i.as_new()).run()?
+        for l in lines { let _ = Line.insert(l.as_new()).run()? }
+    } }?
+}
+
+/// An invented shop. Everything goes through the same doors as a click on the page.
+pub fn seed(today: std.time.Date) needs { sql.Db } fails { sql.Error, Refused } {
+    let ann = Person { id: 1, name: "Ann", role: .Customer }
+    let bob = Person { id: 2, name: "Bob", role: .Customer }
+    let sam = Person { id: 3, name: "Sam", role: .Support }
+    let mia = Person { id: 4, name: "Mia", role: .Support }
+    sql.tx { t => provide { sql.InTx(t.id()) } { for p in [ann.clone(), bob.clone(), sam.clone(), mia.clone()] { let _ = Person.insert(p.as_new()).run()? } } }?
+    add(4, Invoice { id: 1001, customer_id: 1, state: .Open, ordered: std.time.add_days(today, -34), discount: 15, shipping: 700 }, [
+        Line { id: 1, invoice_id: 1001, what: "Oak desk", count: 1, price: 32000 }
+        Line { id: 2, invoice_id: 1001, what: "Desk lamp", count: 2, price: 6500 }
+    ])?
+    add(4, Invoice { id: 1002, customer_id: 1, state: .Open, ordered: std.time.add_days(today, -6), discount: 0, shipping: 700 }, [
+        Line { id: 3, invoice_id: 1002, what: "Office chair", count: 1, price: 18900 }
+    ])?
+    set_discount(sam, 1001, 10, "15% was the spring offer, which ended before this order")?
+    add(4, Invoice { id: 1003, customer_id: 1, state: .Open, ordered: today, discount: 5, shipping: 0 }, [
+        Line { id: 4, invoice_id: 1003, what: "Bookshelf", count: 1, price: 14900 }
+        Line { id: 5, invoice_id: 1003, what: "Shelf board", count: 3, price: 1900 }
+    ])?
+    add(4, Invoice { id: 1004, customer_id: 2, state: .Open, ordered: std.time.add_days(today, -2), discount: 20, shipping: 700 }, [
+        Line { id: 6, invoice_id: 1004, what: "Oak desk", count: 1, price: 32000 }
+    ])?
+    pay(ann, 1001)?
+    pay(ann, 1002)?
+    pay(bob, 1004)?
+}

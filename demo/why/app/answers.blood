@@ -1,0 +1,114 @@
+/// The answers to "why?".
+namespace why
+
+@derive(std.Json, Eq, Show)
+pub struct Step {
+    pub text: str
+    /// Its share of a sum, in cents.
+    pub amount: Option<i64> = .None
+    /// Whether a condition holds.
+    pub holds: Option<bool> = .None
+    /// What can be asked next.
+    pub ask: Option<str> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Answer {
+    pub answer: str
+    pub steps: Vec<Step> = []
+    /// When it became so, and what was noted. Only support sees notes.
+    pub at: Option<str> = .None
+    pub note: Option<str> = .None
+}
+
+pub fn money(cents: i64) -> str {
+    let c = if cents < 0 { -cents } else { cents }
+    let rest = c % 100
+    "${if cents < 0 { "-" } else { "" }}$$${c / 100}${if rest == 0 { "" } else if rest < 10 { ".0$rest" } else { ".$rest" }}"
+}
+
+fn plural(n: i64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+/// Who made a change, as `viewer` may know it: support has names, a customer hears only "our support team".
+fn by(viewer: Person, request: Option<i64>) -> (str, Option<str>) needs { sql.Db } fails { sql.Error } {
+    let .Some(id) = request else { return ("Somebody outside of this app", .None) }
+    let r = Request.all().where({ r => r.id.eq(id) }).map({ r => r.row() }).one()?
+    let .Some(p) = person(r.person_id)? else { return ("Somebody who is gone", .None) }
+    if viewer.role == .Support { return ("${p.name}${if p.role == .Support { " in support" } else { "" }}", if r.note.is_empty() { .None } else { .Some(r.note.clone()) }) }
+    (if p.id == viewer.id { "You" } else if p.role == .Support { "Our support team" } else { "Another customer" }, .None)
+}
+
+/// A value of the past in words, from its JSON.
+fn in_words(column: str, json: str) -> str {
+    match column {
+        "discount" => "$json%"
+        "shipping" => money(std.num.parse_i64(json) ?? 0)
+        _ => json.replace("\"", "")
+    }
+}
+
+fn history_of(viewer: Person, id: i64, column: str, now: str) -> Answer needs { sql.Db } fails { sql.Error } {
+    match last_change("invoice", id, column)? {
+        .Changed { from, at, by: request } => {
+            let (who, note) = by(viewer, request)?
+            Answer { answer: "$who changed it from ${in_words(column, from)} to $now.", at: .Some(at.clone()), note }
+        }
+        .Made { at, by: request } => {
+            let (who, note) = by(viewer, request)?
+            Answer { answer: "$who wrote the invoice, and it has been $now ever since.", at: .Some(at.clone()), note }
+        }
+        .Unknown => Answer { answer: "It is $now, and that is older than the history of this database." }
+    }
+}
+
+fn why_total(i: Shown) -> Answer needs { sql.Db } fails { sql.Error } {
+    let steps: Vec<Step> = []
+    let count = 0i64
+    for l in lines(i.id)? { count += l.count }
+    for (name, amount) in amounts(i.id)? {
+        let text = match name {
+            "items" => plural(count, "item")
+            "discount" => "Discount of ${i.discount}%"
+            _ => "Shipping"
+        }
+        steps.push(Step { text, amount: .Some(amount), ask: .Some(name.clone()) })
+    }
+    Answer { answer: "It is the sum of these.", steps }
+}
+
+fn why_items(i: Shown) -> Answer needs { sql.Db } fails { sql.Error } {
+    let steps: Vec<Step> = []
+    for l in lines(i.id)? { steps.push(Step { text: "${l.count} × ${l.what} at ${money(l.price)}", amount: .Some(l.count * l.price) }) }
+    Answer { answer: "These are the items.", steps }
+}
+
+fn why_refund(i: Shown, today: std.time.Date) -> Answer needs { sql.Db } fails { sql.Error } {
+    let steps: Vec<Step> = []
+    let failed = 0i64
+    for (name, ok) in verdicts(i.id, today)? {
+        if !ok { failed += 1 }
+        let ask: Option<str> = if name == "paid" || name == "once" && !ok { .Some("state") } else { .None }
+        let text = match name {
+            "paid" => if ok { "It was paid" } else { "It is not paid yet" }
+            "once" => if ok { "It was not refunded before" } else { "It was refunded already" }
+            _ => "It was ordered ${plural(i.days, "day")} ago, and the limit is $REFUND_DAYS"
+        }
+        steps.push(Step { text: "$text", holds: .Some(ok), ask })
+    }
+    let n = steps.len().to_i64()
+    Answer { answer: if failed == 0 { "It can be refunded: all $n conditions hold." } else { "It cannot be refunded: $failed of $n conditions ${if failed == 1 { "does" } else { "do" }} not hold." }, steps }
+}
+
+/// Why `what` of an invoice is as it is, for somebody who may see that invoice.
+pub fn why(viewer: Person, id: i64, what: str, today: std.time.Date) -> Answer needs { sql.Db } fails { sql.Error, Refused } {
+    let i = invoice(viewer, id, today)?
+    match what {
+        "total" => why_total(i)?
+        "items" => why_items(i)?
+        "refund" => why_refund(i, today)?
+        "discount" => history_of(viewer, id, "discount", "${i.discount}%")?
+        "shipping" => history_of(viewer, id, "shipping", money(i.shipping))?
+        "state" => history_of(viewer, id, "state", vein.Enum.label(i.state))?
+        _ => fail Refused { why: .NoSuchInvoice }
+    }
+}

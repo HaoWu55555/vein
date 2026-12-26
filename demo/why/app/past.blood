@@ -1,0 +1,79 @@
+/// Who changed a value last, read from the history that blood-pg keeps of itself. No table of the app holds old values.
+///
+/// It goes back commit by commit, and each step compares the whole table as it was with how it is. So it is for small databases;
+/// one that walks the history of a single row would be the work of the database.
+namespace why
+
+@derive(sql.Row)
+struct Moment { time: str, event: str, mark: Option<str> }
+
+@derive(sql.Row)
+struct Differs { change: str, before: Option<str>, after: Option<str> }
+
+pub enum Last {
+    /// It was `from` before the request `by`, if the change came with one.
+    Changed { from: str, at: str, by: Option<i64> }
+    /// It has been so since the row was made.
+    Made { at: str, by: Option<i64> }
+    /// The history does not reach far enough.
+    Unknown
+}
+
+/// When each commit was, the oldest first. The first is where the history begins.
+fn commits() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for m in sql.query_as<Moment>("SHOW HISTORY ALL", [])? { if m.event != "mark" { out.push(m.time.clone()) } }
+    out
+}
+
+/// What is different in `table` now from how it was at `time`. Both come from this program or the database, never from a person.
+fn differs(table: str, time: str) -> Vec<Differs> needs { sql.Db } fails { sql.Error } { sql.query_as<Differs>("SHOW CHANGES SINCE '$time' IN \"$table\"", [])? }
+
+/// The value of a field as JSON writes it.
+fn field(row: str, name: str) -> str fails { sql.Error } {
+    try { std.text.from_utf8_slice(std.json.Cursor.new(row).field(name)?.raw()?)? } catch { _ => fail sql.Error.Decode }
+}
+
+fn requests_since(time: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<i64> = []
+    for d in differs("request", time)? {
+        if d.change != "added" { continue }
+        out.push(std.num.parse_i64(field(d.after ?? "", "id")?) catch { _ => fail sql.Error.Decode })
+    }
+    out
+}
+
+/// The request in the commit at `time`, before which there was the one at `before`.
+fn request_at(before: str, time: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let later = requests_since(time)?
+    for r in requests_since(before)? { if !later.contains(r) { return .Some(r) } }
+    .None
+}
+
+fn look(all: Vec<str>, table: str, id: i64, column: str) -> Last needs { sql.Db } fails { sql.Error } {
+    let now = field(sql.scalar<str>("SELECT row_to_json(t)::text FROM \"$table\" AS t WHERE id = $$1", [.Int(id)])?, column)?
+    let i = all.len()
+    // The first moment has nothing before it to compare with, and the second only makes the tables.
+    while i > 2 {
+        i -= 1
+        let (before, time) = (all[i - 1].clone(), all[i].clone())
+        for d in differs(table, before)? {
+            let row = d.before ?? (d.after ?? "")
+            if field(row, "id")? != "$id" { continue }
+            if d.change == "added" { return .Made { at: time, by: request_at(before, time)? } }
+            let was = field(row, column)?
+            if was != now { return .Changed { from: was, at: time, by: request_at(before, time)? } }
+        }
+    }
+    .Unknown
+}
+
+/// The last change of `column` in the row `id`. When somebody commits meanwhile, it looks again.
+pub fn last_change(table: str, id: i64, column: str) -> Last needs { sql.Db } fails { sql.Error } {
+    for _ in 0..5 {
+        let all = commits()?
+        let found = try look(all, table, id, column)
+        if commits()?.len() == all.len() { return found? }
+    }
+    fail sql.Error.Busy
+}
