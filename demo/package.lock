@@ -4,7 +4,7 @@ Lock {
       name: "bsqlite"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:19e3e5981fcd353fe175feb7bdd2cefe3cb7dd63a0c11043d9a6989279964f44"
       path: "store"
       caps: [.Clock, .Fs, .Stdio]
@@ -13,7 +13,7 @@ Lock {
       name: "btree_gin"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:1783aeb58988d8e61b98e1138efa6386e958e82d6b891d6ec737fa916b4caaea"
       path: "extensions/btree_gin"
       deps: ["extend"]
@@ -22,7 +22,7 @@ Lock {
       name: "btree_gist"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:e71b8ff266eb45b76809455723b293e989ea949756e64f4a0ed56a650336b7d7"
       path: "extensions/btree_gist"
       deps: ["extend"]
@@ -31,7 +31,7 @@ Lock {
       name: "citext"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:acec762edd37322bb2cd3b4230d1d7003b5fdd85d863adf59713982755d06ee2"
       path: "extensions/citext"
       deps: ["extend"]
@@ -40,7 +40,7 @@ Lock {
       name: "cube"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:03b1870818b6764478db9c4e9043ff7b2d279d01cf9e9eae70965271937c9ded"
       path: "extensions/cube"
       deps: ["extend"]
@@ -49,7 +49,7 @@ Lock {
       name: "dict_int"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:0da73370f8f1eb3925f03108a6a842c763efc88a6e2339bffb1aa4a1fa4c1166"
       path: "extensions/dict_int"
       deps: ["extend"]
@@ -58,7 +58,7 @@ Lock {
       name: "earthdistance"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:ca92060a435793d33bb3c42506eb12cc62fc7dbe53c17462da1e209e576d3af0"
       path: "extensions/earthdistance"
       deps: ["extend"]
@@ -67,7 +67,7 @@ Lock {
       name: "extend"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:35ba35427ed4118171946fafe02e64f28192214c74fa7832ea5f2d7dedd78e7a"
       path: "extend"
     }
@@ -75,7 +75,7 @@ Lock {
       name: "fuzzystrmatch"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:35e97740807095f3f29b7c9671e6d52f5d053e5f3c23547009ca6839142d8b85"
       path: "extensions/fuzzystrmatch"
       deps: ["extend", "unaccent"]
@@ -84,7 +84,7 @@ Lock {
       name: "history"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:a92a468915ebfa37cdd73d16a2372ba108499da3930a6f72ac2caeb2769177a7"
       path: "history"
       deps: ["bsqlite"]
@@ -94,7 +94,7 @@ Lock {
       name: "hstore"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:0c9d38e7d14007e24e40d778b547894500fdc766dbbc45209594c28b8da284db"
       path: "extensions/hstore"
       deps: ["extend"]
@@ -103,7 +103,7 @@ Lock {
       name: "installed"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:82b987668401f4cd58066a9a7b17a99f40339b1f186aac412c0e29266dcc19bc"
       path: "installed"
       deps: ["btree_gin", "btree_gist", "citext", "cube", "dict_int", "earthdistance", "extend", "fuzzystrmatch", "hstore", "intarray", "ltree", "pg_trgm", "pgcrypto", "semver", "tablefunc", "unaccent", "uuid_ossp", "vector"]
@@ -112,7 +112,7 @@ Lock {
       name: "intarray"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:9d95750a2fd793b80de98cea350e4bf6a2f54d47e07efb665771adf141f82e4e"
       path: "extensions/intarray"
       deps: ["extend"]
@@ -121,7 +121,7 @@ Lock {
       name: "ledger"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:8281c4b648c348acc866760f1d6518e537b8da0301bb1bcb07e268ccf23d49ef"
       path: "ledger"
     }
@@ -129,7 +129,7 @@ Lock {
       name: "ltree"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:526c02b82ccfe065ed2d77bcab4063f539e67e7a4c4ee847c61e655214756b4b"
       path: "extensions/ltree"
       deps: ["extend"]
@@ -138,7 +138,7 @@ Lock {
       name: "pg_trgm"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:43ec4c6b4e30738b79b48e3a79327d0e30989aaae3dc928a4e0b4408dce1543f"
       path: "extensions/pg_trgm"
       deps: ["extend"]
@@ -147,7 +147,7 @@ Lock {
       name: "pgcrypto"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:667230a4558ea708747979c003079caa204700bb172a1f0fb6480761cdd09c05"
       path: "extensions/pgcrypto"
       deps: ["extend"]
@@ -156,18 +156,18 @@ Lock {
       name: "pgd"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
-      hash: "blake3:72b20680505669438d6888c0e98901cbd5dd6e6ce402f6adbeef1c6ba3c81834"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
+      hash: "blake3:1d5cb7a6e68cd6e349ef609d125881644a959b5838133195ab7e19abaf4fa486"
       path: "pgd"
       deps: ["bsqlite", "extend", "history", "installed", "ledger"]
-      caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio, .Tty]
+      caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty]
       allow_ffi: true
     }
     LockedDep {
       name: "semver"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:7ef14b303eda28b263b8b6213705d77590e27aa899ffffc352bce036712aca7a"
       path: "extensions/semver"
       deps: ["extend"]
@@ -186,7 +186,7 @@ Lock {
       name: "tablefunc"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:11fabfc25de94ad471f6e69f21f94216812e46a8ac347403a0d0b76955941d9b"
       path: "extensions/tablefunc"
       deps: ["extend"]
@@ -195,7 +195,7 @@ Lock {
       name: "unaccent"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:29b600d78d07c3ef085ebf0d64e3f5598f213889659b73a7e5916e685b7661c5"
       path: "extensions/unaccent"
       deps: ["extend"]
@@ -204,7 +204,7 @@ Lock {
       name: "uuid_ossp"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:c993fe7de3d736b90afed7c084c4a0308461c75d742676961fb67025a93ade3c"
       path: "extensions/uuid_ossp"
       deps: ["extend"]
@@ -213,7 +213,7 @@ Lock {
       name: "vector"
       url: "https://github.com/HaoWu55555/blood-pg.git"
       version: "0.1.0"
-      commit: "928216178b32e58d271df4ca9745cea7f5d7dfa7"
+      commit: "3c1ea116f154a34d66ff57605fde288f9b897e4b"
       hash: "blake3:8356336bb7f64ec63871194cbd354b5614e5997b2034e7f16930ad55cbe51d57"
       path: "extensions/vector"
       deps: ["extend"]
