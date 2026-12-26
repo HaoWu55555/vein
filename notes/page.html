@@ -42,7 +42,7 @@ main { display: grid; gap: 20px; align-content: start; min-width: 0 }
 section { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; min-width: 0 }
 section .bar { justify-content: space-between } h2 { margin: 0; font-size: 17px } small { color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums }
 .rows { overflow: auto; max-height: 420px; margin: 8px 0 } table { border-collapse: collapse; font-variant-numeric: tabular-nums }
-th { position: sticky; top: 0; background: var(--paper); color: var(--soft); font-weight: 500; text-align: left } th, td { padding: 3px 24px 3px 0; vertical-align: top } .number { text-align: right }
+th { position: sticky; top: 0; background: var(--paper); color: var(--soft); font-weight: 500; text-align: left } th, td { padding: 3px 24px 3px 0; vertical-align: top } .number { text-align: right } .single { white-space: nowrap }
 td { border-top: 1px solid var(--line) } .none { color: var(--soft) }
 tr.fresh td { animation: fresh 1.2s ease-out } @keyframes fresh { from { background: var(--fresh) } }
 summary { color: var(--soft); font-size: 13px; cursor: pointer }
@@ -69,6 +69,9 @@ const make = (tag, props = {}, ...inside) => { const e = Object.assign(document.
 const read = (line) => JSON.parse(line, (_, v, c) => typeof v === 'number' && Number.isInteger(v) && !Number.isSafeInteger(v) && c?.source ? c.source : v)
 const isNumber = (v) => typeof v === 'number' || (typeof v === 'string' && /^-?\d{16,}$/.test(v))
 const shown = (v) => v === null || v === undefined ? '–' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+
+/** Dates, times and ids stay on one line: a browser would break them at a hyphen. */
+const single = (text) => /^\S{1,40}$/.test(text) ? 'single' : ''
 
 let socket, build = {}, run = {}
 const send = (name, value) => { if (socket.readyState === 1) socket.send(JSON.stringify({ name, value })) }
@@ -118,7 +121,7 @@ function cell(c, key) {
   const side = (i) => numeric[i] ? 'number' : ''
   it.rows.replaceChildren(make('table', {},
     make('thead', {}, make('tr', {}, ...names.map((n, i) => make('th', { textContent: n, className: side(i) })))),
-    make('tbody', {}, ...list.map((r, j) => make('tr', { className: old && !old.has(texts[j]) ? 'fresh' : '' }, ...names.map((n, i) => make('td', { textContent: shown(r[n]), className: side(i) })))))))
+    make('tbody', {}, ...list.map((r, j) => make('tr', { className: old && !old.has(texts[j]) ? 'fresh' : '' }, ...names.map((n, i) => make('td', { textContent: shown(r[n]), className: `${side(i)} ${single(shown(r[n]))}` })))))))
   return it.box
 }
 
