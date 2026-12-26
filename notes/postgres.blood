@@ -1,0 +1,15 @@
+/// The cells on PostgreSQL. A file of its own, since workspace.ts leaves out what is for the other database.
+namespace notes
+
+fn pool(address: str) -> sql.pg.PoolConfig fails { Wrong } {
+    let config = pg.Config.from_url(address) catch { _ => fail Wrong.Args("the address of the database is not like postgres://user:password@host:5432/name") }
+    // The server itself refuses to change anything, and gives up on what takes too long.
+    config.options = "${config.options} -c default_transaction_read_only=on -c statement_timeout=60000".trim().clone()
+    sql.pg.PoolConfig.from_pg(config)
+}
+
+fn on_postgres(address: str, mut page: Page) -> bool needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio
+} fails { Wrong, sql.Error } {
+    provide { sql.pg.Open(pool(address)?) } { provide { sql.ReadOnly } { work(mut page) } }
+}

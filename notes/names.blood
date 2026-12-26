@@ -1,0 +1,10 @@
+/// What a query tells about itself. For an app whose vein does not tell it yet, older.txt is here instead.
+namespace notes
+
+fn names_of<R>(q: vein.Query<R>) -> Vec<str> { q.fields() }
+
+fn values_of<R: vein.Row>(q: vein.Query<R>) -> Vec<Sent> fails { sql.Error } {
+    let all: Vec<Sent> = []
+    for v in q.params()? { all.push(sent(v)) }
+    all
+}

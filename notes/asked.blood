@@ -1,0 +1,53 @@
+/// What the cells ask, as data. The cells only note their questions, and they are answered afterwards. So the cells can run
+/// where there is no database: in Blood's VM, which needs no building, while an older program answers what they noted.
+namespace notes
+
+/// A parameter, written so that nothing of it is lost on the way.
+@derive(std.Json, Eq, Show)
+struct Sent { kind: str, number: i64, text: str }
+
+/// A query that a cell shows. With an `error` there is nothing to run.
+@derive(std.Json, Eq, Show)
+struct Question { title: str, sql: str, names: Vec<str>, params: Vec<Sent>, error: str }
+
+fn send(kind: str, number: i64, text: str) -> Sent { Sent { kind: kind.clone(), number, text: text.clone() } }
+fn sent(v: sql.Val) -> Sent {
+    match v {
+        .Null => send("null", 0, "")
+        .Bool(b) => send("bool", if b { 1 } else { 0 }, "")
+        .Int(i) => send("int", i, "")
+        // The bits, since JSON has no way to write each of them.
+        .Real(f) => send("real", 0, "${f64.to_bits(f)}")
+        .Text(s) => send("text", 0, s.clone())
+        .Bytes(b) => send("bytes", 0, std.enc.hex_str(b))
+        .Ext { dialect, tag, binary, bytes } => {
+            send("${if dialect is .Postgres { "postgres" } else { "sqlite" }} ${if binary { "binary" } else { "text" }}", tag.to_i64(), std.enc.hex_str(bytes))
+        }
+    }
+}
+
+fn unhex(s: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = std.Vec.filled(s.len() / 2, 0u8)
+    let _ = std.enc.hex_decode(s, mut out)?
+    out
+}
+
+fn received(s: Sent) -> sql.Val fails { std.Malformed, std.Overflow } {
+    match s.kind {
+        "null" => .Null
+        "bool" => .Bool(s.number != 0)
+        "int" => .Int(s.number)
+        "real" => .Real(f64.from_bits(std.num.parse_u64(s.text)?))
+        "text" => .Text(s.text.clone())
+        "bytes" => .Bytes(unhex(s.text)?)
+        kind => sql.ext(if kind.starts_with("postgres") { .Postgres } else { .Sqlite }, s.number.to_u32(), kind.ends_with("binary"), unhex(s.text)?)
+    }
+}
+
+/// The question of a cell.
+fn question<R: vein.Row>(title: str, q: vein.Query<R>) -> Question needs { sql.Db } {
+    let sql = q.text(sql.Db.dialect()) catch { e => "no SQL: ${std.text.show(e)}" }
+    let error = ""
+    let params: Vec<Sent> = values_of(q) catch { e => { error = std.text.show(e); [] } }
+    Question { title: title.clone(), sql, names: names_of(q), params, error }
+}

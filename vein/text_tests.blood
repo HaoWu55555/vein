@@ -35,6 +35,18 @@ test "a constant query is the same as one made while running" {
     assert OWNERS.text(.Postgres)? == "SELECT t0.\"name\", t1.\"name\" FROM \"person\" AS t0 JOIN \"pet\" AS t1 ON t1.\"owner_id\" = t0.\"id\" WHERE t0.\"age\" >= $$1"
 }
 
+test "the fields of a result are named in the order of its columns" {
+    assert owners().fields() == ["owner", "pet"]
+    assert OrderLine.all().map({ o => o.row() }).fields() == ["id", "pet"]
+    assert adults().only({ move p => p.age }).fields() == ["value"]
+}
+
+test "the parameters of a query come in the order of its text" {
+    let q = Person.all().where({ p => p.name.eq("Ann").and(p.age.lt(9i64)) }).map({ p => p.row() })
+    assert q.params()? == [.Text("Ann"), .Int(9)]
+    assert Person.all().map({ p => p.row() }).params()? == []
+}
+
 test "parameters are numbered for PostgreSQL and question marks for SQLite" {
     assert BY_NAME.text(.Sqlite)? == "$PERSON WHERE t0.\"name\" = ? AND t0.\"age\" < ?"
     assert BY_NAME.text(.Postgres)? == "$PERSON WHERE t0.\"name\" = $$1 AND t0.\"age\" < $$2"

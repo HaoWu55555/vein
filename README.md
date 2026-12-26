@@ -139,16 +139,26 @@ query does reach SQLite, it fails with `Usage`.
 
 ## Asking questions of data
 
-`bun notes/watch.ts [FILE]` shows the rows of the queries in `notes/cells.blood` on a page that is always up to date, like a notebook.
-`FILE` is a SQLite database, which is only read; without it there are some sample rows. It needs Bun.
+`vein-notes` is a notebook for any app that uses vein. In the folder of the app, it opens a page with a cell for each of its tables,
+and queries can use all that the app has: `page.show("Late", shop.Invoice.all().where { ... }.map { ... })`. Nothing is set up, and
+nothing in the app changes but `.notes/cells.blood`, where the cells are. It needs Bun.
+
+    ln -s "$PWD/notes/watch.ts" ~/.local/bin/vein-notes      # once
+    vein-notes                                               # the database is DATABASE_URL, also from the app's .env
+    vein-notes shop.db                                       # or a SQLite file, or postgres://user:password@host/name
+
+Where there is no app, the structs are written from the tables of the database. The database is only read.
 
 | What changes | What happens |
 |---|---|
 | A slider or a choice: `let age = page.int("age", 18, min: 0, max: 100)`, `page.float`, `page.text` | The cells run again, without building: some milliseconds |
-| The rows in `FILE`, by another program | The same |
-| The code, on the page or in another editor | It is saved when typing pauses, and built again in a few seconds. While it does not compile, the last rows stay |
+| The rows in a SQLite file, by another program | The same. For PostgreSQL there is "Run again" |
+| The code of the cells, on the page or in another editor, or that of the app | The new rows come after about half a second. A few seconds later the program is built, and the sliders follow the new code. While it does not compile, the last rows stay |
 
-Rows need `@derive(std.Json)`. In a terminal, `blood run notes.main -- [FILE] --set age=30` prints the same.
+The rows are first because Blood's VM runs the cells without building: it only has to tell the SQL and its parameters, and the program
+from before asks the database. A cell that uses the database itself, as with `.all()?`, waits for the build.
+
+It is built in a copy of the app in `~/.cache/vein-notes`. In this folder, `bun notes/watch.ts` shows `notes/cells.blood` on sample rows.
 
 ## Not there
 

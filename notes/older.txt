@@ -1,0 +1,47 @@
+/// In the place of names.blood, for a vein without `Query.fields` and `Query.params`.
+namespace notes
+
+fn names_of<R>(_q: vein.Query<R>) -> Vec<str> { [] }
+
+/// Stands where the database is, and tells the parameters of the query that is asked of it: eight bytes for each time, in the
+/// number of an error, for the VM has nothing that a layer could write into. The first number is how many bytes there are.
+layer Peek(at: Option<u64>): sql.Db needs { sql.Db } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, _s: str, params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } {
+        // Only questions: a change is refused.
+        if !(kind is .Query) { fail sql.Error.Usage }
+        let all: Vec<Sent> = []
+        for p in params { all.push(sent(p)) }
+        let text = std.json.encode(all)
+        let bytes = std.bytes.of_str(text)
+        let .Some(from) = at else { fail sql.Error.Syntax { at: bytes.len() } }
+        let word: u64 = 0
+        for i in 0..8 { if from + i < bytes.len() { word = word | (bytes[from + i].to_u64() << (8 * i)) } }
+        fail sql.Error.Syntax { at: word }
+    }
+    fn exec_script(_s: str) fails { sql.Error } { fail sql.Error.Usage }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Usage }
+    fn commit(_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+    fn rollback(_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+}
+
+fn peek<R: vein.Row>(q: vein.Query<R>, at: Option<u64>) -> u64 needs { sql.Db } fails { sql.Error } {
+    try {
+        provide { Peek(at) } { let _ = q.all()? }
+        fail sql.Error.Internal
+    } catch {
+        sql.Error.Syntax { at: word } => word
+        e => fail e
+    }
+}
+
+fn values_of<R: vein.Row>(q: vein.Query<R>) -> Vec<Sent> needs { sql.Db } fails { sql.Error } {
+    let size = peek(q, .None)?
+    let bytes: Vec<u8> = []
+    while bytes.len() < size {
+        let word = peek(q, .Some(bytes.len()))?
+        for i in 0..8 { if bytes.len() < size { bytes.push(((word >> (8 * i)) & 255).to_u8()) } }
+    }
+    let text = std.text.from_utf8(bytes) ?? ""
+    std.json.decode<Vec<Sent>>(text) catch { _ => fail sql.Error.Internal }
+}

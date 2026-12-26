@@ -1,0 +1,16 @@
+/// The cells on SQLite. A file of its own, since workspace.ts leaves out what is for the other database.
+namespace notes
+
+fn on_sqlite(file: str, mut page: Page) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Wrong, sql.Error } {
+    // Opening a file that is not there would make an empty one.
+    let there = std.sys.Fs.exists(file) catch { e => fail Wrong.Args("cannot look for $file: ${std.text.show(e)}") }
+    if !there { fail Wrong.Args("there is no file $file") }
+    provide { sql.sqlite.Open(file, .{}) } { provide { sql.ReadOnly } { work(mut page) } }
+}
+
+fn on_sample(mut page: Page) -> bool needs { std.sys.Clock, std.sys.Stdio } fails { sql.Error } {
+    provide { sql.sqlite.Memory } {
+        sample()?
+        work(mut page)
+    }
+}

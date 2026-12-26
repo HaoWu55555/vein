@@ -49,7 +49,7 @@ summary { color: var(--soft); font-size: 13px; cursor: pointer }
 @media (prefers-reduced-motion: reduce) { tr.fresh td { animation: none } }
 </style>
 <header>
-  <div class="bar"><span id="file">vein notes</span><span id="state" role="status">connecting</span><button id="toggle" class="plain" type="button">Hide code</button></div>
+  <div class="bar"><span id="file">vein notes</span><span id="state" role="status">connecting</span><button id="again" class="plain" type="button">Run again</button><button id="toggle" class="plain" type="button">Hide code</button></div>
   <pre id="wrong" class="error"></pre>
   <div id="knobs"></div>
 </header>
@@ -131,7 +131,7 @@ function place(into, boxes) {
 function draw() {
   const s = $('state')
   s.className = build.state === 'failed' ? 'failed' : ''
-  s.textContent = build.state === 'building' ? 'building…' : build.state === 'failed' ? 'does not compile: these are the last rows'
+  s.textContent = build.state === 'building' ? (run.early ? `new rows after ${run.early.toFixed(1)} s, still building for the sliders…` : 'building…') : build.state === 'failed' ? 'does not compile: these are the last rows'
     : `built in ${build.seconds?.toFixed(1)} s${run.ms === undefined ? '' : `, ran in ${run.ms.toFixed(0)} ms`}`
   const wrong = [build.error, run.error].filter(Boolean).join('\n\n'), beside = !$('code').hidden
   $('wrong').textContent = beside ? '' : wrong
@@ -145,6 +145,8 @@ function results() {
   place(main, all.filter((x) => 'cell' in x).map((c) => cell(c, `${c.cell}/${times[c.cell] = (times[c.cell] ?? 0) + 1}`)))
 }
 
+$('again').onclick = () => { if (socket.readyState === 1) socket.send('{"again":true}') }
+
 function connect() {
   socket = new WebSocket(`ws://${location.host}/live`)
   socket.onmessage = ({ data }) => {
@@ -153,10 +155,13 @@ function connect() {
       // Rows of another file are of no use.
       if ($('file').textContent !== m.file) { run = {}; place(main, []); place($('knobs'), []) }
       $('file').textContent = m.file
+      document.title = `${m.file} – vein notes`
+      $('code').title = m.cells
       return
     }
     if (m.kind === 'code') { received(m.text); return }
     // The error stays while the next build runs, so that the page does not jump.
+    if (m.kind === 'build' && m.state === 'building') run.early = undefined
     if (m.kind === 'build') build = m.state === 'building' ? { ...build, state: 'building' } : m
     else { run = m; if (m.lines.length || !m.error) results() }
     draw()

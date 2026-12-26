@@ -1,0 +1,109 @@
+/// Answers the questions of the cells. Rows are shown as the database gives them, so that any row can be, whatever it derives.
+namespace notes
+
+/// The first bytes, as PostgreSQL writes them.
+fn hex(bytes: Vec<u8>) -> str {
+    let out = "\\x"
+    out.push(std.enc.hex_str(bytes[0..std.num.min(bytes.len(), 32)]))
+    if bytes.len() > 32 { out.push("...") }
+    out
+}
+
+fn in_json(v: sql.Val) -> str {
+    match v {
+        .Null => "null"
+        .Bool(b) => std.json.encode(b)
+        .Int(i) => std.json.encode(i)
+        .Real(f) => std.json.encode(f)
+        .Text(s) => std.json.encode(s)
+        .Bytes(b) => std.json.encode(hex(b))
+        .Ext { .. } => "\"?\""
+    }
+}
+
+/// A row as an object. Two columns of one name both stay.
+fn object(names: Vec<str>, r: sql.Record) -> str {
+    let out = "{"
+    let used: Vec<str> = []
+    for i in 0..r.vals.len() {
+        let name = if i < names.len() { names[i].clone() } else { "column ${i + 1}" }
+        if used.contains(name) { name = "$name ${i + 1}" }
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(name))
+        out.push(":")
+        out.push(in_json(r.vals[i]))
+        used.push(name)
+    }
+    out.push("}")
+    out
+}
+
+@derive(std.Json)
+struct Broken { cell: str, sql: str, error: str }
+
+/// The first rows of a question, each as an object, and whether there are more.
+fn rows_of(q: Question) -> (Vec<str>, bool) needs { sql.Db } fails { sql.Error } {
+    let params: Vec<sql.Val> = []
+    for p in q.params { params.push(received(p) catch { _ => fail sql.Error.Internal }) }
+    // PostgreSQL sends dates and the like in a form of its own. As JSON it writes them itself.
+    let postgres = sql.Db.dialect() is .Postgres
+    let as_names = if q.names.is_empty() { "" } else {
+        let list = ""
+        for n in q.names { list.push("${if list.is_empty() { "" } else { ", " }}\"$n\"") }
+        "($list)"
+    }
+    // The query can have a limit of its own, so this one goes around it.
+    let asked = "SELECT ${if postgres { "row_to_json(r)::text" } else { "*" }} FROM (${q.sql}) AS r${if postgres { as_names } else { "" }} LIMIT ${MOST + 1}"
+    let rows = match sql.Db.run(.Auto, .Query, asked, params, 0)? {
+        .Rows { rows } => rows
+        .Exec { .. } => fail sql.Error.Internal
+    }
+    let heads = if q.names.is_empty() { rows.columns.clone() } else { q.names.clone() }
+    let lines: Vec<str> = []
+    for r in rows.items {
+        if lines.len() == MOST { break }
+        if postgres {
+            match r.vals[0] {
+                .Text(t) => lines.push(t.clone())
+                _ => fail sql.Error.Decode
+            }
+        } else {
+            lines.push(object(heads, r))
+        }
+    }
+    (lines, rows.items.len() > MOST)
+}
+
+/// Shows the rows of a question, or what is wrong with it. Whether it went well.
+fn answer(q: Question, json: bool) -> bool needs { sql.Db, std.sys.Stdio } {
+    let start = std.perf.now_ns()
+    let error = q.error.clone()
+    let none: (Vec<str>, bool) = ([], false)
+    let (lines, more) = if error.is_empty() { rows_of(q) catch { e => { error = std.text.show(e); none.clone() } } } else { none.clone() }
+    let ms = (std.perf.now_ns() - start).to_f64() / 1000000.0
+    if !error.is_empty() {
+        say(if json { std.json.encode(Broken { cell: q.title.clone(), sql: q.sql.clone(), error }) } else { "\n## ${q.title}\n  failed: $error\n  ${q.sql}" })
+        return false
+    }
+    if json {
+        let all = ""
+        for l in lines { all.push("${if all.is_empty() { "" } else { "," }}$l") }
+        say("{\"cell\":${std.json.encode(q.title)},\"sql\":${std.json.encode(q.sql)},\"ms\":${std.json.encode(ms)},\"more\":$more,\"rows\":[$all]}")
+    } else {
+        say("\n## ${q.title}")
+        for l in lines { say("  $l") }
+        if lines.is_empty() { say("  no rows") }
+        if more { say("  ... and more") }
+    }
+    true
+}
+
+/// Runs the cells, unless the questions are there already, and answers all of them. Whether all went well.
+fn work(mut page: Page) -> bool needs { sql.Db, std.sys.Stdio } {
+    if page.asked.is_empty() { cells(mut page) }
+    for w in page.wrong { std.sys.Stdio.eprintln(w) }
+    if page.json { for k in page.knobs { say(k) } }
+    let well = true
+    for q in page.asked { if !answer(q, page.json) { well = false } }
+    well
+}

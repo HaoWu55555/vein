@@ -15,6 +15,7 @@ job pg_laws blood test pg/laws_tests.blood
 job fake blood test vein/fake_tests.blood
 job model blood test vein/model_tests.blood
 job sqlite blood test vein/sqlite_tests.blood
+job notes blood test notes/quick_tests.blood
 job refusals node checks/refusals.mjs
 job live checks/live.sh 100
 if [ -n "${BLOOD_PG:-}" ]; then

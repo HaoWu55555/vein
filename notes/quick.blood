@@ -1,0 +1,67 @@
+/// The cells in Blood's VM, which has no database and no way to print. What they came to leaves it as the message of a failed
+/// test: the one thing that comes out whole, up to some length. watch.ts writes the tests that call this.
+namespace notes
+
+/// How much of it a message can hold.
+const PART: u64 = 15000
+
+/// No database: a cell that uses one while it runs needs the real one, so the VM must give up. Giving no rows would be a lie.
+layer Absent(dialect_: sql.Dialect): sql.Db needs { std.test.Asserts } {
+    fn dialect() -> sql.Dialect { dialect_ }
+    fn run(_tx: sql.TxScope, _kind: sql.BatchKind, _s: str, _params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } { gone()? }
+    fn exec_script(_s: str) fails { sql.Error } { gone()? }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { gone()? }
+    fn commit(_id: u64) fails { sql.Error } { gone()? }
+    fn rollback(_id: u64) fails { sql.Error } { gone()? }
+}
+fn gone<T>() -> T needs { std.test.Asserts } fails { sql.Error } {
+    std.test.fail_msg("a cell uses the database itself")
+    fail sql.Error.Usage
+}
+
+/// What the cells print does not count.
+layer Unheard: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_bytes: [u8]) fails { std.sys.IoError } { () }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } { () }
+    fn eprintln(_s: str) { () }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+/// On one line and in ASCII, so that it can be cut anywhere: other bytes are written as in an address.
+priv fn plain(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < 32 || b > 126 || b == 37 {
+            if i > from { out.push(s[from..i]) }
+            out.push("%${std.enc.hex_str([b])}")
+            from = i + 1
+        }
+    }
+    out.push(s[from..bytes.len()])
+    out
+}
+
+@derive(std.Json)
+struct Refused { wrong: str }
+
+/// The knobs, the questions and the refused values of the cells, a line of JSON for each.
+fn lines_of(given: Vec<(str, str)>, dialect: sql.Dialect) -> str needs { std.test.Asserts } {
+    let page = Page.new(true, given)
+    provide { Absent(dialect), Unheard } { cells(mut page) }
+    let out = ""
+    for k in page.knobs { out.push("$k\n") }
+    for q in page.asked { out.push("${std.json.encode(q)}\n") }
+    for w in page.wrong { out.push("${std.json.encode(Refused { wrong: w.clone() })}\n") }
+    out
+}
+
+/// Fails with the part `i` of what the cells came to, after the length of the whole.
+fn quick(given: Vec<(str, str)>, dialect: sql.Dialect, i: u64) needs { std.test.Asserts } {
+    let all = plain(lines_of(given, dialect))
+    let from = std.num.min(i * PART, all.len())
+    std.test.fail_msg("<<$i ${all.len()} ${all[from..std.num.min(from + PART, all.len())]}>>")
+}

@@ -1,25 +1,15 @@
 /// The page: edit this file. Each `page.show` is a cell, and all of them run on every save.
 namespace notes
 
-@derive(vein.Table, std.Json)
+@derive(vein.Table)
 pub struct Person { pub id: i64, pub name: str, pub age: i64 }
 
-@derive(vein.Table, std.Json)
+@derive(vein.Table)
 @vein.Table(name: "pets")
 pub struct Pet { pub id: i64, @vein.Table(column: "owner_id") pub owner: i64, pub name: str }
 
-@derive(vein.Row, std.Json)
+@derive(vein.Row)
 pub struct PerOwner { pub owner: str, pub pets: i64 }
-
-/// Rows to play with when no database is named.
-fn sample() needs { sql.Db } fails { sql.Error } {
-    sql.exec_script("""
-        CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER NOT NULL);
-        CREATE TABLE pets(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL, name TEXT NOT NULL);
-        INSERT INTO person VALUES (1, 'Ann', 40), (2, 'Bob', 12), (3, 'Cy', 18);
-        INSERT INTO pets VALUES (1, 1, 'Rex'), (2, 2, 'Tom'), (3, 3, 'Kit'), (4, 1, 'Mog');
-        """)?
-}
 
 fn cells(mut page: Page) needs { sql.Db, std.sys.Stdio } {
     // Sliders: moving one runs the cells again without building.

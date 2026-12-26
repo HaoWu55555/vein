@@ -1,10 +1,12 @@
-/// Questions asked of data with vein, run again on every save: see watch.ts.
+/// Questions asked of data with vein, on a page that is always up to date: see watch.ts.
 Package {
     name: "notes"
-    caps: [.Clock, .Env, .Fs, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
     deps: [
         Dep { name: "vein", caps: [.Clock] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
     ]
 }

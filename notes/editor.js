@@ -38,7 +38,7 @@ function paint() {
 
 /** Marks the lines that the compiler names, while the text is still the one that it saw. */
 function mark() {
-  const wrong = new Set(changed() ? [] : [...(build.error ?? '').matchAll(/--> notes\/cells\.blood:(\d+)/g)].map((m) => +m[1] - 1))
+  const wrong = new Set(changed() ? [] : [...(build.error ?? '').matchAll(/--> (?:notes|notebook)\/cells\.blood:(\d+)/g)].map((m) => +m[1] - 1))
   for (const id of ['lines', 'colors']) [...$(id).children].forEach((e, i) => e.classList.toggle('wrong', wrong.has(i)))
 }
 

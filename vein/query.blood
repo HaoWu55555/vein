@@ -114,6 +114,9 @@ pub fn Query.sort_by<R>(move q: Query<R>, field: str, dir: Dir) -> Query<R> {
     q
 }
 
+/// The names of the fields of `R`, in the order of the columns.
+pub fn Query.fields<R>(q: Query<R>) -> Vec<str> { q.names.clone() }
+
 /// Whether `R` has a field of this name, which `sort_by` accepts.
 pub fn Query.has_field<R>(q: Query<R>, name: str) -> bool { q.names.contains(name) }
 
@@ -268,6 +271,9 @@ pub fn ready<R>(q: Query<R>) -> Ready<R> { Ready<R> { done: checked(finished(q),
 /// Finishes a query that needs the parameters `P`. A parameter of another struct in it stops the program, or its build
 /// when it is a `const`.
 pub fn stmt<P: Params, R>(q: Query<R>) -> Stmt<P, R> { Stmt<P, R> { done: checked(finished(q), P.owner()) } }
+
+/// The parameters that go with `text`, in their order.
+pub fn Query.params<R>(q: Query<R>) -> Vec<sql.Val> fails { sql.Error } { params_of(finished(q), [])? }
 
 /// The parameters for the database at hand. One that only PostgreSQL has fails on SQLite with `Usage`.
 priv fn params_here(f: Finished, given: Vec<sql.Val>) -> Vec<sql.Val> needs { sql.Db } fails { sql.Error } {
