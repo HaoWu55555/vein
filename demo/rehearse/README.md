@@ -44,6 +44,5 @@ and there is no network.
 - More than one harm in a run.
 - The work of an app itself takes no time, and its `sleep` ends at once. Only a `time:` line and the messages (1 ms each) move the clock.
 - blood-pg lets one transaction write at a time, and Postgres locks rows: some mistakes that show up on Postgres cannot happen here.
-- Blood's own SQLite in the same program: its package has the same name as the storage of blood-pg, `bsqlite`.
 
 `tickets/` is a small shop with two mistakes, and `tasks/` is the example app of vein, with its `store.blood` unchanged.
