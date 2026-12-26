@@ -19,7 +19,7 @@ export const project = (source, pg = true) => {
     writeFileSync(path.join(to, 'package.blood'), manifest)
   }
   writeFileSync(path.join(dir, 'app/package.blood'), 'Package { name: "app", deps: [Dep { name: "vein", source: .Path { path: "../vein" }, caps: [.Clock] }, ' + (pg ? 'Dep { name: "vein.pg", source: .Path { path: "../pg" }, caps: [.Clock] }, ' : '') + 'Dep { name: "sql", source: .Blood, caps: [.Clock] }] }\n')
-  writeFileSync(path.join(dir, 'workspace.blood'), 'Workspace { members: ["vein", ' + (pg ? '"pg", ' : '') + '"app"], toolchain: "0.0.21" }\n')
+  writeFileSync(path.join(dir, 'workspace.blood'), 'Workspace { members: ["vein", ' + (pg ? '"pg", ' : '') + '"app"], toolchain: "0.0.23" }\n')
   const write = (text) => writeFileSync(path.join(dir, 'app/app.blood'), text)
   const run = (...args) => { const at = Date.now(), r = spawnSync(blood, args, { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 }); return { code: r.status, text: r.stdout + r.stderr, seconds: (Date.now() - at) / 1000 } }
   write(source)
