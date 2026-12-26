@@ -1,0 +1,39 @@
+/// Random work, one piece for each seed. What goes wrong is made as small as possible before it is shown.
+namespace live
+
+@derive(Copy)
+pub enum Part { Queries, Changes }
+
+/// What the last run of a seed saw.
+pub struct Seen {
+    /// What was in the tables, and what was wrong then.
+    pub start: str
+    pub wrong: str
+    pub all: u64
+    pub refused: u64
+}
+
+/// After this many seeds that failed, the others would say the same.
+const ENOUGH: u64 = 5
+
+/// Does the seeds from `first` on, and says whether all went well.
+fn seeds(part: Part, count: u64, first: u64) -> bool needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let name = if part is .Queries { "queries" } else { "changes" }
+    if part is .Queries { make_pets()? } else { make_things()? }
+    let seen = Seen { start: "", wrong: "", all: 0, refused: 0 }
+    let bad: u64 = 0
+    for seed in first..first + count {
+        let proof = verify.check(.{ name: name.clone(), seed: seed, trials: 1, shrink_replays: 3000 }) { mut t =>
+            let done: Result<bool, sql.Error> = try { if part is .Queries { queries(mut t, mut seen)? } else { random_changes(mut t, mut seen)? } }
+            if done is .Err(e) { seen.wrong = "the round itself\n\ndatabase: ${std.text.show(e)}\nlists:    " }
+            done is .Ok(true)
+        }
+        if proof is .Sampled { .. } { continue }
+        bad += 1
+        // The last run was that of the smallest example. `tools/hunt.ts` reads this.
+        std.sys.Stdio.eprintln("seed $seed, $name: ${seen.wrong}\nstart:    ${seen.start}\n")
+        if bad == ENOUGH { break }
+    }
+    std.sys.Stdio.eprintln("random $name: ${seen.all - seen.refused} of ${seen.all} agree with the lists, ${seen.refused} refused by the database, $bad seeds failed")
+    bad == 0
+}

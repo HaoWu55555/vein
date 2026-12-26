@@ -1,0 +1,416 @@
+/// Random changes, each also made to a plain list: both must have the same rows after it.
+namespace live
+
+@derive(vein.Table, Eq, Show)
+pub struct Thing {
+    pub id: i64
+    pub name: str
+    pub n: i64
+    pub m: Option<i64>
+    pub note: Option<str>
+    pub ratio: f64
+    pub on: bool
+    pub at: std.time.Timestamp
+    pub mood: Option<Mood>
+    pub key: vein.Uuid
+}
+
+/// Which rows.
+@derive(Show)
+enum Pick {
+    Every
+    Numbers(Cond)
+    Name(str)
+    Names(Vec<str>)
+    NoteIs(Option<str>)
+    NoteIsNot(Option<str>)
+    Before(std.time.Timestamp)
+    MoodIs(Option<Mood>)
+    MoodIsNot(Option<Mood>)
+    On(bool)
+}
+
+/// Their new values.
+@derive(Show)
+enum Set {
+    Count { times: i64, plus: i64 }
+    /// `n` and `m` change places: both new values come from the old ones.
+    Swap(i64)
+    M(Option<i64>)
+    Note(Option<str>)
+    Name(str)
+    Rest { ratio: f64, on: bool, at: std.time.Timestamp, mood: Option<Mood>, key: vein.Uuid }
+}
+
+@derive(Show)
+enum Act {
+    Insert(Vec<Thing>)
+    Ignore(Vec<Thing>)
+    Upsert { by_name: bool, row: Thing }
+    Update { pick: Pick, set: Set }
+    Delete(Pick)
+}
+
+@derive(Show)
+enum Step {
+    One(Act)
+    Returning(Act)
+    Batch(Vec<Act>)
+    /// In a transaction, which is undone in the end if the flag says so.
+    Tx(Vec<Act>, bool)
+}
+
+fn make_things() needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() is .Postgres {
+        sql.exec_script("""
+            DROP TABLE IF EXISTS thing; DROP TYPE IF EXISTS feeling;
+            CREATE TYPE feeling AS ENUM ('happy', 'very_sad', 'it''s "ok"');
+            CREATE TABLE thing(id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, n BIGINT NOT NULL, m BIGINT, note TEXT, ratio DOUBLE PRECISION NOT NULL, "on" BOOLEAN NOT NULL, at TIMESTAMPTZ NOT NULL, mood feeling, key UUID NOT NULL);
+            """)?
+    } else {
+        sql.exec_script("DROP TABLE IF EXISTS thing; CREATE TABLE thing(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, n INTEGER NOT NULL, m INTEGER, note TEXT, ratio REAL NOT NULL, \"on\" INTEGER NOT NULL, at TEXT NOT NULL, mood TEXT, key TEXT NOT NULL);")?
+    }
+}
+
+/// Text with what means something in SQL, in parameters or in patterns.
+fn odd_text(mut t: std.Tape) -> str {
+    let signs: Vec<str> = ["a", "b", "'", "\"", "\\", "$$1", "?", "?1", "%", "_", ";", "--", "/*", ":x", "@x", " ", "\n", "NULL", "{}", "ü", "日本", "😀", "0", "1e5"]
+    let out = ""
+    for _ in 0..t.pick(3) { out.push(signs[t.pick(24)]) }
+    out
+}
+
+fn odd_number(mut t: std.Tape) -> f64 { if t.pick(4) == 0 { t.draw<i64>().to_f64() / 1024.0 } else { small(mut t).to_f64() / 10.0 } }
+fn odd_time(mut t: std.Tape) -> std.time.Timestamp {
+    // Whole microseconds, as the databases keep them; many are equal.
+    let us = if t.pick(2) == 0 { small(mut t) } else { t.int_span(-8_500_000_000_000_000, 8_500_000_000_000_000) }
+    std.time.Timestamp { ns: us * 1000 }
+}
+fn odd_mood(mut t: std.Tape) -> Option<Mood> { [Option<Mood>.None, .Some(.Happy), .Some(.VerySad), .Some(.Fine)][t.pick(4)] }
+fn odd_note(mut t: std.Tape) -> Option<str> { if t.pick(3) == 0 { .None } else { .Some(odd_text(mut t)) } }
+fn odd_m(mut t: std.Tape) -> Option<i64> { if t.pick(3) == 0 { .None } else { .Some(small(mut t)) } }
+fn odd_key(mut t: std.Tape) -> vein.Uuid { vein.Uuid { high: t.pick_any(), low: t.pick_any() } }
+
+fn thing(mut t: std.Tape) -> Thing {
+    Thing {
+        id: t.pick(8).to_i64(), name: odd_text(mut t), n: small(mut t), m: odd_m(mut t), note: odd_note(mut t)
+        ratio: odd_number(mut t), on: t.bool(), at: odd_time(mut t), mood: odd_mood(mut t), key: odd_key(mut t)
+    }
+}
+
+fn things(mut t: std.Tape) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for _ in 0..t.pick(4) { out.push(thing(mut t)) }
+    out
+}
+
+fn pick(mut t: std.Tape) -> Pick {
+    match t.pick(10) {
+        0 => .Every
+        1 => .Name(odd_text(mut t))
+        2 => .Names([odd_text(mut t), odd_text(mut t)])
+        3 => .NoteIs(odd_note(mut t))
+        4 => .NoteIsNot(odd_note(mut t))
+        5 => .Before(odd_time(mut t))
+        6 => .MoodIs(odd_mood(mut t))
+        7 => .MoodIsNot(odd_mood(mut t))
+        8 => .On(t.bool())
+        _ => .Numbers(cond(mut t, 2))
+    }
+}
+
+fn set(mut t: std.Tape) -> Set {
+    match t.pick(6) {
+        0 => .Count { times: small(mut t), plus: small(mut t) }
+        1 => .Swap(small(mut t))
+        2 => .M(odd_m(mut t))
+        3 => .Note(odd_note(mut t))
+        4 => .Name(odd_text(mut t))
+        _ => .Rest { ratio: odd_number(mut t), on: t.bool(), at: odd_time(mut t), mood: odd_mood(mut t), key: odd_key(mut t) }
+    }
+}
+
+fn act(mut t: std.Tape) -> Act {
+    match t.pick(6) {
+        0 | 1 => .Insert(things(mut t))
+        2 => .Ignore(things(mut t))
+        3 => .Upsert { by_name: t.bool(), row: thing(mut t) }
+        4 => .Update { pick: pick(mut t), set: set(mut t) }
+        _ => .Delete(pick(mut t))
+    }
+}
+
+fn acts(mut t: std.Tape) -> Vec<Act> {
+    let out: Vec<Act> = []
+    for _ in 0..t.pick(4) { out.push(act(mut t)) }
+    out
+}
+
+fn step(mut t: std.Tape) -> Step {
+    match t.pick(6) {
+        0 | 1 => .One(act(mut t))
+        2 | 3 => .Returning(act(mut t))
+        4 => .Batch(acts(mut t))
+        _ => .Tx(acts(mut t), t.bool())
+    }
+}
+
+// What the changes do to a list.
+
+fn Pick.takes(p: Pick, x: Thing) -> bool {
+    match p {
+        .Every => true
+        .Numbers(c) => c.test(x.n, x.m) == .Some(true)
+        .Name(s) => x.name == s
+        .Names(all) => all.contains(x.name)
+        .NoteIs(s) => x.note == s
+        .NoteIsNot(s) => x.note != s
+        .Before(at) => x.at.ns < at.ns
+        .MoodIs(m) => x.mood == m
+        .MoodIsNot(m) => x.mood != m
+        .On(yes) => x.on == yes
+    }
+}
+
+fn Set.of(s: Set, x: Thing) -> Thing {
+    match s {
+        .Count { times, plus } => Thing { n: x.n * times + plus, ..x.clone() }
+        .Swap(other) => Thing { n: x.m ?? other, m: .Some(x.n), ..x.clone() }
+        .M(m) => Thing { m, ..x.clone() }
+        .Note(note) => Thing { note: note.clone(), ..x.clone() }
+        .Name(name) => Thing { name: name.clone(), ..x.clone() }
+        .Rest { ratio, on, at, mood, key } => Thing { ratio, on, at, mood, key, ..x.clone() }
+    }
+}
+
+/// The rows after a change, and those that it made, changed or deleted.
+struct After { rows: Vec<Thing>, touched: Vec<Thing> }
+
+fn clash(rows: Vec<Thing>, x: Thing) -> bool { rows.any { r => r.id == x.id || r.name == x.name } }
+
+/// `None` if a key would be there twice.
+fn Act.on(a: Act, rows: Vec<Thing>) -> Option<After> {
+    let all = rows.clone()
+    let touched: Vec<Thing> = []
+    match a {
+        .Insert(new) => {
+            for x in new {
+                if clash(all, x) { return .None }
+                all.push(x.clone())
+                touched.push(x.clone())
+            }
+        }
+        .Ignore(new) => {
+            for x in new {
+                if clash(all, x) { continue }
+                all.push(x.clone())
+                touched.push(x.clone())
+            }
+        }
+        .Upsert { by_name, row } => {
+            let found = false
+            for i in 0..all.len() {
+                if if by_name { all[i].name == row.name } else { all[i].id == row.id } {
+                    all[i] = Thing { n: all[i].n + row.n, note: row.note.clone(), ..all[i].clone() }
+                    touched.push(all[i].clone())
+                    found = true
+                }
+            }
+            if !found {
+                if clash(all, row) { return .None }
+                all.push(row.clone())
+                touched.push(row.clone())
+            }
+        }
+        .Update { pick: p, set: s } => {
+            for i in 0..all.len() {
+                if !p.takes(all[i]) { continue }
+                all[i] = s.of(all[i])
+                touched.push(all[i].clone())
+            }
+            for i in 0..all.len() { for j in 0..i { if all[i].name == all[j].name { return .None } } }
+        }
+        .Delete(p) => {
+            touched = all.filter { x => p.takes(x) }
+            all = all.filter { x => !p.takes(x) }
+        }
+    }
+    .Some(After { rows: all, touched })
+}
+
+/// The databases do not agree on which key is looked at first when an upsert meets two, so it meets one at most.
+fn Act.clear(move a: Act, rows: Vec<Thing>) -> Act {
+    let .Upsert { by_name, row } = a else { return a }
+    let x = row.clone()
+    if by_name {
+        while rows.any({ r => r.id == x.id }) { x.id += 1 }
+    } else {
+        while rows.any({ r => r.name == x.name }) { x.name.push("+") }
+    }
+    .Upsert { by_name, row: x }
+}
+
+// The same with vein.
+
+fn Pick.sql(p: Pick, x: Thing.Cols) -> vein.Expr<bool> {
+    match p {
+        .Every => vein.value(true)
+        .Numbers(c) => c.sql(x.n, x.m)
+        .Name(s) => x.name.eq(s)
+        .Names(all) => x.name.in_list(all)
+        .NoteIs(s) => x.note.is(s)
+        .NoteIsNot(s) => x.note.is_not(s)
+        .Before(at) => x.at.lt(at)
+        .MoodIs(m) => x.mood.is(m)
+        .MoodIsNot(m) => x.mood.is_not(m)
+        .On(yes) => x.on.eq(yes)
+    }
+}
+
+fn Set.sql(s: Set, x: Thing.Cols) -> Vec<vein.Assign> {
+    match s {
+        .Count { times, plus } => [x.n.set(x.n.times(times).plus(plus))]
+        .Swap(other) => [x.n.set(x.m.or_else(other)), x.m.set(x.n.maybe())]
+        .M(m) => [x.m.to(m)]
+        .Note(note) => [x.note.to(note)]
+        .Name(name) => [x.name.set(name)]
+        .Rest { ratio, on, at, mood, key } => [x.ratio.set(ratio), x.on.set(on), x.at.set(at), x.mood.to(mood), x.key.set(key)]
+    }
+}
+
+fn picked(p: Pick) -> vein.Select<Thing.Cols> { if p is .Every { Thing.all() } else { Thing.all().where { x => p.sql(x) } } }
+fn fresh(xs: Vec<Thing>) -> vein.Insert<Thing.Cols> { Thing.insert_all(xs.map { x => x.as_new() }) }
+fn upsert(by_name: bool, row: Thing) -> vein.Insert<Thing.Cols> {
+    let i = Thing.insert(row.as_new())
+    if by_name {
+        i.or_update({ move x => x.name }) { old, new => [old.n.set(old.n.plus(new.n)), old.note.set(new.note)] }
+    } else {
+        i.or_update({ move x => x.id }) { old, new => [old.n.set(old.n.plus(new.n)), old.note.set(new.note)] }
+    }
+}
+
+fn Act.done(a: Act) -> vein.Query<vein.Done> {
+    match a {
+        .Insert(new) => fresh(new).done()
+        .Ignore(new) => fresh(new).or_ignore().done()
+        .Upsert { by_name, row } => upsert(by_name, row).done()
+        .Update { pick: p, set: s } => picked(p).update({ x => s.sql(x) }).done()
+        .Delete(p) => picked(p).delete().done()
+    }
+}
+
+fn Act.returning(a: Act) -> vein.Query<Thing> {
+    match a {
+        .Insert(new) => fresh(new).returning { x => x.row() }
+        .Ignore(new) => fresh(new).or_ignore().returning { x => x.row() }
+        .Upsert { by_name, row } => upsert(by_name, row).returning { x => x.row() }
+        .Update { pick: p, set: s } => picked(p).update({ x => s.sql(x) }).returning { x => x.row() }
+        .Delete(p) => picked(p).delete().returning { x => x.row() }
+    }
+}
+
+/// Does a step, and gives what vein says about it: how many rows, or the rows.
+fn Step.run(s: Step) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    match s {
+        .One(a) => { ["${a.done().run()?}"] }
+        .Returning(a) => { sorted(shown(a.returning().all()?)) }
+        .Batch(all) => {
+            let batch = vein.Batch.new()
+            for a in all { batch.add(a.done()) }
+            batch.run()?.map { n => "$n" }
+        }
+        .Tx(all, undo) => {
+            sql.tx { t => provide { sql.InTx(t.id()) } {
+                let out: Vec<str> = []
+                for a in all { out.push("${a.done().run()?}") }
+                if undo { fail sql.Error.Internal }
+                out
+            } }?
+        }
+    }
+}
+
+/// The rows after a step, and what it should say. If it fails, nothing is changed.
+fn Step.on(s: Step, rows: Vec<Thing>) -> (Vec<Thing>, Vec<str>) {
+    let now = rows.clone()
+    let said: Vec<str> = []
+    let all: Vec<Act> = match s {
+        .One(a) | .Returning(a) => [a.clone()]
+        .Batch(all) | .Tx(all, _) => all.clone()
+    }
+    for a in all {
+        let .Some(after) = a.on(now) else { return (rows.clone(), ["Error.UniqueViolation"]) }
+        now = after.rows.clone()
+        if s is .Returning(_) { said = sorted(shown(after.touched)) } else { said.push("${after.touched.len()}") }
+    }
+    if s is .Tx(_, true) { return (rows.clone(), ["Error.Internal"]) }
+    (now, said)
+}
+
+/// So that no upsert in it meets two keys.
+fn Step.clear(move s: Step, rows: Vec<Thing>) -> Step {
+    let now = rows.clone()
+    let clean: Vec<Act> = []
+    let all: Vec<Act> = match s {
+        .One(a) | .Returning(a) => [a.clone()]
+        .Batch(all) | .Tx(all, _) => all.clone()
+    }
+    for a in all {
+        let b = a.clone().clear(now)
+        if b.on(now) is .Some(after) { now = after.rows.clone() }
+        clean.push(b)
+    }
+    match s {
+        .One(_) => .One(clean[0].clone())
+        .Returning(_) => .Returning(clean[0].clone())
+        .Batch(_) => .Batch(clean)
+        .Tx(_, undo) => .Tx(clean, undo)
+    }
+}
+
+/// The part of an act that is most likely to blame when it goes wrong.
+fn Act.kind(a: Act) -> str {
+    let shown_part = match a {
+        .Insert(_) => "Insert"
+        .Ignore(_) => "Ignore"
+        .Upsert { .. } => "Upsert"
+        .Update { pick: .Every, set: s } => std.text.show(s)
+        .Update { pick: p, .. } | .Delete(p) => std.text.show(p)
+    }
+    shown_part.split(" ")[0].clone()
+}
+fn Step.kind(s: Step) -> str {
+    match s {
+        .One(a) | .Returning(a) => a.kind()
+        .Batch(_) => "Batch"
+        .Tx(_, _) => "Tx"
+    }
+}
+
+fn Step.text(s: Step) -> str needs { sql.Db } {
+    let dialect = sql.Db.dialect()
+    let all: Vec<str> = match s {
+        .One(a) => [a.done().text(dialect) catch { e => std.text.show(e) }]
+        .Returning(a) => [a.returning().text(dialect) catch { e => std.text.show(e) }]
+        .Batch(all) | .Tx(all, _) => all.map { a => a.done().text(dialect) catch { e => std.text.show(e) } }
+    }
+    std.text.join(all, "; ")
+}
+
+/// Some changes in a table that is empty at first. Stops at the first after which it has other rows than the list.
+fn random_changes(mut t: std.Tape, mut seen: Seen) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("DELETE FROM thing;")?
+    seen.start = ""
+    let rows: Vec<Thing> = []
+    for _ in 0..1 + t.pick(8) {
+        let s = step(mut t).clear(rows)
+        let (now, want) = s.on(rows)
+        let got: Vec<str> = try { s.run()? } catch { e => [std.text.show(e)] }
+        seen.start.push("\n  ${std.text.show(s)}")
+        if !same(mut seen, "what a change says, ${s.kind()}", s.text(), got, want) { return false }
+        let there: Vec<str> = try { sorted(shown(Thing.all().map({ x => x.row() }).all()?)) } catch { e => [std.text.show(e)] }
+        if !same(mut seen, "the rows after a change, ${s.kind()}", s.text(), there, sorted(shown(now))) { return false }
+        rows = now
+    }
+    true
+}

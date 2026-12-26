@@ -1,4 +1,4 @@
-/// What must hold for every value, tried with random ones. A failure is made as small as possible and printed with a token
+/// What must hold for every value, tried with random ones: `tools/hunt.ts` gives other seeds than `blood test`. A failure is made as small as possible and printed with a token
 /// that repeats it: give it to `verify.property` as `replay`, or as one of `regress` to keep it.
 namespace vein.laws_tests
 
@@ -19,22 +19,22 @@ fn text<T: vein.Cell>(x: T) -> str { if (try vein.Cell.to_val(x)) is .Ok(.Text(s
 /// Whole microseconds, as the databases keep them, from the year 1700 to 2239.
 fn some_time(mut t: std.Tape) -> std.time.Timestamp { std.time.Timestamp { ns: t.int_span(-8_500_000_000_000_000, 8_500_000_000_000_000) * 1000 } }
 
-test "every value comes back as it was" {
-    verify.property(name: "numbers", seed: 1, trials: 200) { mut t =>
+test "every value comes back as it was" (seed: u64) {
+    verify.property(name: "numbers", seed: seed, trials: 200) { mut t =>
         returns(t.draw<i8>()) && returns(t.draw<i16>()) && returns(t.draw<i32>()) && returns(t.draw<i64>()) && returns(t.draw<u32>()) && returns(t.draw<bool>())
     }
-    verify.property(name: "text and bytes", seed: 2, trials: 200) { mut t => returns(t.utf8(40)) && returns(t.bytes(40)) }
-    verify.property(name: "uuids", seed: 3, trials: 200) { mut t => returns(vein.Uuid { high: t.draw<u64>(), low: t.draw<u64>() }) }
-    verify.property(name: "enums", seed: 4, trials: 50) { mut t => returns(t.draw<Mood>()) && returns(t.draw<Option<Mood>>()) }
-    verify.property(name: "times", seed: 5, trials: 300) { mut t =>
+    verify.property(name: "text and bytes", seed: seed, trials: 200) { mut t => returns(t.utf8(40)) && returns(t.bytes(40)) }
+    verify.property(name: "uuids", seed: seed, trials: 200) { mut t => returns(vein.Uuid { high: t.draw<u64>(), low: t.draw<u64>() }) }
+    verify.property(name: "enums", seed: seed, trials: 50) { mut t => returns(t.draw<Mood>()) && returns(t.draw<Option<Mood>>()) }
+    verify.property(name: "times", seed: seed, trials: 300) { mut t =>
         let at = some_time(mut t)
         let local = std.time.utc(at)
         returns(at) && returns(local) && returns(local.date) && returns(local.time)
     }
 }
 
-test "the text of times has the order of the times" {
-    verify.property(name: "order of times", seed: 6, trials: 300) { mut t =>
+test "the text of times has the order of the times" (seed: u64) {
+    verify.property(name: "order of times", seed: seed, trials: 300) { mut t =>
         let a = some_time(mut t)
         let b = some_time(mut t)
         (a.ns < b.ns) == (text(a) < text(b)) && (a.ns == b.ns) == (text(a) == text(b))
@@ -53,18 +53,21 @@ fn two_digits(mut t: std.Tape) -> str { "${t.pick(10)}${t.pick(10)}" }
 
 /// Text that looks like a time and often is none, or one that is just too far away.
 fn almost_time(mut t: std.Tape) -> str {
-    let year = ["1677", "2262", "0000", "9999", "2024"][t.pick(5)]
+    // Half of them on the first and last days that a timestamp can hold.
+    let day = if t.bool() { ["1677-09-21", "1677-09-22", "2262-04-10", "2262-04-11"][t.pick(4)].clone() } else {
+        "${["1677", "2262", "0000", "9999", "2024"][t.pick(5)]}-${two_digits(mut t)}-${two_digits(mut t)}"
+    }
     let sign = ["+", "-", "", "."][t.pick(4)]
-    "$year-${two_digits(mut t)}-${two_digits(mut t)} ${two_digits(mut t)}:${two_digits(mut t)}:${two_digits(mut t)}$sign${two_digits(mut t)}"
+    "$day ${two_digits(mut t)}:${two_digits(mut t)}:${two_digits(mut t)}$sign${two_digits(mut t)}"
 }
 
-test "text that is no value is refused with Decode" {
-    verify.property(name: "any text", seed: 7, trials: 300) { mut t =>
+test "text that is no value is refused with Decode" (seed: u64) {
+    verify.property(name: "any text", seed: seed, trials: 300) { mut t =>
         let s = t.utf8(40)
         read_or_refused<vein.Uuid>(s) && read_or_refused<Mood>(s) && read_or_refused<vein.Json<Vec<i64>>>(s)
             && read_or_refused<std.time.Date>(s) && read_or_refused<std.time.TimeOfDay>(s) && read_or_refused<std.time.DateTime>(s) && read_or_refused<std.time.Timestamp>(s)
     }
-    verify.property(name: "almost times", seed: 8, trials: 2000) { mut t =>
+    verify.property(name: "almost times", seed: seed, trials: 2000) { mut t =>
         let s = almost_time(mut t)
         t.show("text", s)
         read_or_refused<std.time.Timestamp>(s) && read_or_refused<std.time.DateTime>(s) && read_or_refused<std.time.Date>(s[0..10])
@@ -93,8 +96,8 @@ fn statements(name: str, age: i64, dialect: sql.Dialect) -> Vec<str> fails { sql
     ]
 }
 
-test "a value never changes the SQL" {
-    verify.property(name: "values", seed: 9, trials: 100) { mut t =>
+test "a value never changes the SQL" (seed: u64) {
+    verify.property(name: "values", seed: seed, trials: 100) { mut t =>
         let name = t.utf8(30)
         let age = t.draw<i64>()
         let same: Result<bool, sql.Error> = try { statements(name, age, .Postgres)? == statements("x", 1, .Postgres)? && statements(name, age, .Sqlite)? == statements("x", 1, .Sqlite)? }

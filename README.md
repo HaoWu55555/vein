@@ -137,6 +137,11 @@ query does reach SQLite, it fails with `Usage`.
   `Usage`. PostgreSQL and SQLite itself can.
 - Blood's PostgreSQL client says of its TLS and passwords that they are unaudited and not for production.
 
+## Asking questions of data
+
+`bun notes/watch.ts [FILE]` runs the queries in `notes/cells.blood` and prints their rows, again on every save, like a notebook. `FILE`
+is a SQLite database; without it there are some sample rows. An edited query takes a few seconds.
+
 ## Not there
 
 Lazy relations, tracking of changes and migrations, on purpose. Not yet: window functions, `WITH`, right and full joins, `FOR UPDATE`,
@@ -155,7 +160,8 @@ inserts from a query, arrays of more than one dimension, a schema before the nam
 | `vein/laws_tests.blood`, `pg/laws_tests.blood` | What must hold for every value, tried with random ones: each comes back as it was, junk is refused, and no value changes the SQL |
 | `vein/fake_tests.blood` | What is sent to each database, and what is not, seen from a layer in its place |
 | `vein/model_tests.blood` | Every change in every state of a small table, on SQLite and in a model |
-| `live/` | Changes, types and choices on a real database, and random queries that must give the same rows as plain lists |
+| `live/` | Changes, types and choices on a real database, and random queries and changes that must give the same rows as plain lists. What fails is made as small as possible |
 | `checks/example.sh` | The example app, and all that it prints |
 | `checks/refusals.mjs` | Wrong programs, and what the compiler says about each; the example above must compile |
+| `tools/hunt.ts` | Runs the random ones again and again with new seeds while a machine is idle, and keeps each bug once: see its first lines. It needs Bun |
 | `checks/constants.mjs` | The time that 100 constant queries take, and that the binary holds their SQL |

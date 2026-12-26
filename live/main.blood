@@ -1,35 +1,28 @@
 /// `live sqlite [ROUNDS [SEED]]` or `live PORT [ROUNDS [SEED]]`: all checks on SQLite in memory, or on the PostgreSQL at that
-/// port of this computer.
+/// port of this computer. With `queries` or `changes` at the end, only the random ones: see `tools/hunt.ts`.
 namespace live
 
 fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("live sqlite|PORT [ROUNDS [SEED]]")
+    std.sys.Stdio.eprintln("live sqlite|PORT [ROUNDS [SEED [queries|changes]]]")
     2
 }
 
 fn count_of(args: Vec<str>, i: u64, other: u64) -> u64 { if i < args.len() { std.num.parse_u64(args[i]) ?? other } else { other } }
 
-/// The tables of the random queries, then the rounds.
-fn rounds(count: u64, first: u64) -> u8 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
-    sql.exec_script("""
-        DROP TABLE IF EXISTS person; DROP TABLE IF EXISTS pet;
-        CREATE TABLE person(id BIGINT PRIMARY KEY, name TEXT NOT NULL, age BIGINT NOT NULL, score BIGINT);
-        CREATE TABLE pet(id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, name TEXT NOT NULL, weight BIGINT);
-        """)?
-    let score = Score { agree: 0, refused: 0, all: 0 }
-    for seed in first..first + count { round(seed, mut score)? }
-    std.sys.Stdio.eprintln("random queries: ${score.agree} of ${score.all} agree with the lists, ${score.refused} refused by the database")
-    if score.agree + score.refused == score.all { 0 } else { 1 }
-}
-
-fn everything(count: u64, first: u64) -> u8 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
-    changes()?
-    std.sys.Stdio.eprintln("changes: fine")
-    types()?
-    std.sys.Stdio.eprintln("types: fine")
-    choices()?
-    std.sys.Stdio.eprintln("choices made while running: fine")
-    rounds(count, first)?
+/// Does `part` alone, or all.
+fn some(part: str, count: u64, first: u64) -> u8 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    if part.is_empty() {
+        changes()?
+        std.sys.Stdio.eprintln("changes: fine")
+        types()?
+        std.sys.Stdio.eprintln("types: fine")
+        choices()?
+        std.sys.Stdio.eprintln("choices made while running: fine")
+    }
+    let good = true
+    if part != "changes" { good = seeds(.Queries, count, first)? }
+    if part != "queries" { good = seeds(.Changes, count, first)? && good }
+    if good { 0 } else { 1 }
 }
 
 pub fn main() -> u8 {
@@ -38,15 +31,17 @@ pub fn main() -> u8 {
         if args.is_empty() { return usage() }
         let count = count_of(args, 1, 100)
         let first = count_of(args, 2, 1)
+        let part = if args.len() > 3 { args[3].clone() } else { "" }
+        if first == 0 || !(part.is_empty() || part == "queries" || part == "changes") { return usage() }
         try {
             if args[0] == "sqlite" {
-                provide { sql.sqlite.Memory } { everything(count, first)? }
+                provide { sql.sqlite.Memory } { some(part, count, first)? }
             } else {
                 let port = count_of(args, 0, 0)
                 if port == 0 || port > 65535 { return usage() }
                 let config = pg.Config { host: "127.0.0.1", port: port.to_u16(), user: "postgres", database: "postgres", sslmode: .Disable }
                 provide { sql.pg.Open(sql.pg.PoolConfig.from_pg(config)) } {
-                    try { everything(count, first)? } catch { e => {
+                    try { some(part, count, first)? } catch { e => {
                         std.sys.Stdio.eprintln("${std.text.show(e)}: ${std.text.show(sql.pg.Pg.last_server_error())}")
                         1
                     } }

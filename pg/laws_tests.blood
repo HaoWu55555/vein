@@ -1,4 +1,4 @@
-/// What must hold for every exact number and every array, tried with random ones.
+/// What must hold for every exact number and every array, tried with random ones: `tools/hunt.ts` gives other seeds than `blood test`.
 namespace vein.pg.laws_tests
 
 @derive(vein.Enum, std.Draw, Copy, Eq, Show)
@@ -23,30 +23,30 @@ fn read_or_refused<T: vein.Cell>(s: str) -> bool {
 
 fn maybe<T>(mut t: std.Tape, move x: T) -> Option<T> { if t.pick(4) == 0 { .None } else { .Some(x) } }
 
-test "every array comes back as it was" {
-    verify.property(name: "arrays of text", seed: 1, trials: 300) { mut t =>
+test "every array comes back as it was" (seed: u64) {
+    verify.property(name: "arrays of text", seed: seed, trials: 300) { mut t =>
         returns(vein.pg.array(t.vec<Option<str>>(6) { mut t =>
             let s = t.utf8(8)
             maybe(mut t, s)
         }))
     }
     // The signs that mean something in an array.
-    verify.property(name: "arrays of signs", seed: 2, trials: 500) { mut t =>
+    verify.property(name: "arrays of signs", seed: seed, trials: 500) { mut t =>
         let signs: Vec<str> = ["\"", "\\", ",", "{", "}", "NULL", " ", "", "ü"]
         returns(vein.pg.array(t.vec<str>(4) { mut t => "${signs[t.pick(9)]}${signs[t.pick(9)]}${signs[t.pick(9)]}" }))
     }
-    verify.property(name: "arrays of numbers", seed: 3, trials: 200) { mut t =>
+    verify.property(name: "arrays of numbers", seed: seed, trials: 200) { mut t =>
         returns(vein.pg.array(t.vec<i16>(6) { mut t => t.draw<i16>() })) && returns(vein.pg.array(t.vec<i32>(6) { mut t => t.draw<i32>() }))
             && returns(vein.pg.array(t.vec<i64>(6) { mut t => t.draw<i64>() })) && returns(vein.pg.array(t.vec<bool>(6) { mut t => t.draw<bool>() }))
     }
-    verify.property(name: "arrays of enums and uuids", seed: 4, trials: 200) { mut t =>
+    verify.property(name: "arrays of enums and uuids", seed: seed, trials: 200) { mut t =>
         returns(vein.pg.array(t.vec<Kind>(6) { mut t => t.draw<Kind>() }))
             && returns(vein.pg.array(t.vec<vein.Uuid>(3) { mut t => vein.Uuid { high: t.draw<u64>(), low: t.draw<u64>() } }))
     }
 }
 
-test "text that is no array or number is refused with Decode" {
-    verify.property(name: "almost arrays", seed: 5, trials: 1000) { mut t =>
+test "text that is no array or number is refused with Decode" (seed: u64) {
+    verify.property(name: "almost arrays", seed: seed, trials: 1000) { mut t =>
         let s = "{"
         let signs: Vec<str> = ["\"", "\\", ",", "{", "}", "NULL", "1", "-", "ü"]
         for _ in 0..t.pick(8) { s.push(signs[t.pick(9)]) }
@@ -54,14 +54,14 @@ test "text that is no array or number is refused with Decode" {
         t.show("text", s)
         read_or_refused<vein.pg.Array<str>>(s) && read_or_refused<vein.pg.Array<Option<i32>>>(s) && read_or_refused<vein.pg.Decimal>(s)
     }
-    verify.property(name: "any text", seed: 6, trials: 200) { mut t =>
+    verify.property(name: "any text", seed: seed, trials: 200) { mut t =>
         let s = t.utf8(20)
         read_or_refused<vein.pg.Array<str>>(s) && read_or_refused<vein.pg.Decimal>(s)
     }
 }
 
-test "exact numbers" {
-    verify.property(name: "units and places", seed: 7, trials: 500) { mut t =>
+test "exact numbers" (seed: u64) {
+    verify.property(name: "units and places", seed: seed, trials: 500) { mut t =>
         let units = t.draw<i64>()
         let places = t.uint_span(0, 25)
         let d = vein.pg.Decimal.of(units, places)
@@ -70,7 +70,7 @@ test "exact numbers" {
         let right = if places == 0 { after.len() == 1 } else { after.len() == 2 && after[1].len() == places }
         right && returns(d) && read_or_refused<vein.pg.Decimal>("$d")
     }
-    verify.property(name: "zeros that say nothing", seed: 8, trials: 500) { mut t =>
+    verify.property(name: "zeros that say nothing", seed: seed, trials: 500) { mut t =>
         let units = t.int_span(-1_000_000, 1_000_000)
         let places = t.uint_span(0, 8)
         let d = vein.pg.Decimal.of(units, places)
