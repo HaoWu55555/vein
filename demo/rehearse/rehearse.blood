@@ -1,0 +1,579 @@
+/// Tries an app together with its database: its requests in every order, or in many random ones, while the power goes, a
+/// connection breaks, or time passes.
+///
+/// A request may use the database and the clock, and nothing else. So the compiler promises that its next step depends
+/// only on what the database has answered, and when. That is why no threads are needed here: to let a request go on by one
+/// statement, it is run again from its beginning with the answers it has had, and stopped at the first new question.
+namespace rehearse;
+
+/// What somebody asks of the app, from a line such as "Ann: buy". Lines with the same name are one person, who sends the
+/// next one after the answer to the last. A line such as "time: 11 min" lets time pass when its turn comes.
+///
+/// `answer` is what the person has heard; the power can go before. Who hears nothing because a connection broke, or hears that
+/// it failed for that reason, asks for the same again, as people do. `tries` counts that.
+pub struct Request { pub who: str, pub does: str, pub answer: Option<str>, pub tries: u64 }
+
+/// What else happens in a rehearsal, at any point, once in a run: the power goes, or a connection breaks. That can be
+/// the one to the database, before a statement arrives or before its answer does, or the one to the person who asks.
+@derive(Copy, Eq)
+pub enum Harm { None, Power, Lost, Any }
+
+pub enum Part { Setup, Do(Request), Check(Vec<Request>) }
+
+/// A part of the app's work, and the answers that it has had from the database so far.
+pub struct Job { priv part: Part, priv start: std.time.Timestamp, priv had: Vec<Heard> }
+
+/// How far it came: a new question, or its end.
+pub struct Step { priv next: Option<Ask>, priv told: str }
+
+pub fn Job.part(j: Job) -> Part { j.part.clone() }
+
+/// What an app does in a rehearsal. `request` gets who asks and for what, and gives the answer. `check` says what is
+/// wrong in the end, or "". An error of the database is an answer too: "failed: ...".
+///
+///     fn shop(job: rehearse.Job) -> rehearse.Step {
+///         provide { rehearse.Replay(job) } { rehearse.play(job, { => try setup() }, { who, does => try buy(who) }, { all => try wrong(all) }) }
+///     }
+@inline
+pub fn play(job: Job, setup: || -> Result<(), sql.Error> from { setup }, request: |str, str| -> Result<str, sql.Error> from { request }, check: |Vec<Request>| -> Result<str, sql.Error> from { check }) -> Step needs { Question } {
+    let r: Result<str, sql.Error> = match job.part() {
+        .Setup => match setup() { .Ok(_) => .Ok(""), .Err(e) => .Err(e) }
+        .Do(r) => request(r.who, r.does)
+        .Check(all) => check(all)
+    }
+    let told = match r { .Ok(s) => s.clone(), .Err(e) => "failed: $e" }
+    Step { next: Question.next(), told }
+}
+
+/// A way in which it went wrong. `lines` and `seed` play it again: see `again`.
+pub struct Bad { pub why: str, pub story: Vec<str>, pub lines: Vec<str>, pub seed: str }
+
+/// How many orders were played, how many of them again with a power cut or a lost connection, and the first that went wrong.
+pub struct Outcome { pub orders: u64, pub cuts: u64, pub losses: u64, pub bad: Option<Bad> }
+
+pub fn Bad.text(b: Bad) -> str {
+    "${b.why}\n  ${std.text.join(b.story, "\n  ")}\nagain: rehearse.again([${std.text.join(b.lines.map({ l => "\"$l\"" }), ", ")}], ..., \"${b.seed}\")"
+}
+
+/// Fails the test, with the story, if anything went wrong.
+pub fn Outcome.holds(o: Outcome) needs { std.test.Asserts } { if o.bad is .Some(b) { std.test.fail_msg("after ${o.orders} orders, ${o.cuts} power cuts and ${o.losses} lost connections: ${b.text()}") } }
+
+/// A computer without files: every run makes a disk of its own.
+pub layer Nowhere = { std.sys.Fs.Empty }
+
+// ---- a request that stops at each question ----------------------------------
+
+pub struct Run { priv kind: sql.BatchKind, priv text: str, priv params: Vec<sql.Val> }
+
+pub enum Ask { Begin, Commit, Rollback, Script(str), Batch(Vec<Run>) }
+
+/// `Lost` is a connection that broke: nobody knows whether the statement was done.
+pub enum Reply { Outs(Vec<sql.BatchOut>), Failed(sql.Error), Lost }
+
+/// An answer and when it came.
+pub struct Heard { priv reply: Reply, priv at: std.time.Timestamp }
+
+/// `open` is the number of the transaction, or 0, and `now` the time of the last answer.
+priv struct Progress { at: u64, next: Option<Ask>, begun: u64, open: u64, now: std.time.Timestamp }
+
+pub service Question { fn next() -> Option<Ask> }
+
+fn progress(job: Job) -> std.sync.Shared<std.sync.Mutex<Progress>> { std.sync.Shared.new_mutex<Progress>(Progress { at: 0, next: .None, begun: 0, open: 0, now: job.start }) }
+
+/// The answer that this question had. A new one is noted, and from then on everything fails.
+/// A transaction whose connection broke is over, and what still belongs to it fails without a question.
+fn asked(state: std.sync.Shared<std.sync.Mutex<Progress>>, had: Vec<Heard>, tx: u64, ask: Ask) -> Vec<sql.BatchOut> fails { sql.Error } {
+    let r: Reply = std.sync.Shared.with_mutex(state) { mut p =>
+        if p.next is .Some(_) { .Failed(.Connection) }
+        else if tx != 0 && tx != p.open { .Failed(.Transaction) }
+        else if p.at < had.len() {
+            p.at += 1
+            let h = had[p.at - 1].clone()
+            p.now = h.at
+            if ask is .Begin && h.reply is .Outs(_) { p.begun += 1; p.open = p.begun }
+            if h.reply is .Lost || ask is .Commit | .Rollback { p.open = 0 }
+            h.reply.clone()
+        }
+        else { p.next = .Some(ask.clone()); .Failed(.Connection) }
+    }
+    match r { .Outs(list) => list.clone(), .Failed(e) => fail e, .Lost => fail sql.Error.Connection }
+}
+
+fn number_of(tx: sql.TxScope) -> u64 { match tx { .Auto => 0, .In(id) => id } }
+
+fn wall_of(state: std.sync.Shared<std.sync.Mutex<Progress>>) -> std.time.Timestamp { std.sync.Shared.with_mutex(state) { mut p => p.now } }
+
+/// The database and the clock for a `Job`: gives the answers that it has had, and stops at the first new question. What
+/// an app does between two answers takes no time, and `sleep` ends at once.
+pub layer Replay(job: Job): sql.Db, std.sys.Clock, Question {
+    let state: std.sync.Shared<std.sync.Mutex<Progress>> = progress(job)
+
+    fn dialect() -> sql.Dialect { .Postgres }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        asked(state, job.had, number_of(tx), .Batch([Run { kind, text: s.clone(), params: params.to_vec() }]))?[0].clone()
+    }
+    /// All of them go at once, with one Sync at the end: outside of a transaction they are one.
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        if ops.len == 0 { return [] }
+        let list: Vec<Run> = []
+        for o in ops { list.push(Run { kind: o.kind, text: o.sql.clone(), params: o.params.clone() }) }
+        asked(state, job.had, number_of(tx), .Batch(list))?
+    }
+    fn exec_script(s: str) fails { sql.Error } { asked(state, job.had, 0, .Script(s.clone()))?; () }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { asked(state, job.had, 0, .Begin)?; std.sync.Shared.with_mutex(state) { mut p => p.open } }
+    fn commit(id: u64) fails { sql.Error } { asked(state, job.had, id, .Commit)?; () }
+    fn rollback(id: u64) fails { sql.Error } { asked(state, job.had, id, .Rollback)?; () }
+    fn next() -> Option<Ask> { std.sync.Shared.with_mutex(state) { mut p => p.next.clone() } }
+    fn wall() -> std.time.Timestamp { std.sync.Shared.with_mutex(state) { mut p => p.now } }
+    fn now() -> u64 { std.time.between(START, wall_of(state)).ns.to_u64() }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+fn Ask.bytes(a: Ask) -> Vec<u8> {
+    match a {
+        .Begin => scripted("BEGIN"), .Commit => scripted("COMMIT"), .Rollback => scripted("ROLLBACK")
+        .Script(s) => scripted(s)
+        .Batch(list) => {
+            let out: Vec<u8> = []
+            for x in list { put_run(mut out, x) }
+            pgd.message(mut out, "S", b"")
+            out
+        }
+    }
+}
+
+fn Run.shown(x: Run) -> str {
+    let s = x.text.replace("\"", "")
+    // From the last one on, so that $1 does not touch $10.
+    for i in 0..x.params.len() { let k = x.params.len() - i; s = s.replace("$$$k", shown(x.params[k - 1], true)) }
+    s
+}
+
+fn Ask.shown(a: Ask) -> str {
+    match a {
+        .Begin => "BEGIN", .Commit => "COMMIT", .Rollback => "ROLLBACK", .Script(_) => "(a script)"
+        .Batch(list) => std.text.join(list.map({ x => x.shown() }), "  and  ")
+    }
+}
+
+fn Ask.reply(a: Ask, x: Answer) -> Reply {
+    if x.code.len() != 0 { return .Failed(error_of(x.code)) }
+    // A transaction that has failed ends like this, and nothing of it is kept.
+    if a is .Commit && x.list.any({ g => g.tag == "ROLLBACK" }) { return .Failed(.Transaction) }
+    let .Batch(list) = a else { return .Outs([]) }
+    if x.list.len() != list.len() { return .Failed(.Internal) }
+    let out: Vec<sql.BatchOut> = []
+    for i in 0..list.len() {
+        let g = x.list[i].clone()
+        let words = g.tag.split(" ")
+        out.push(if list[i].kind is .Exec { .Exec { changes: std.num.parse_i64(words[words.len() - 1]) ?? 0 } } else { .Rows { rows: sql.Rows { columns: g.columns.clone(), items: g.rows.clone() } } })
+    }
+    .Outs(out)
+}
+
+fn Answer.shown(x: Answer) -> str {
+    if x.code.len() != 0 { return "error: ${x.text}" }
+    let out: Vec<str> = []
+    for g in x.list {
+        if g.columns.is_empty() { out.push(g.tag.clone()); continue }
+        if g.rows.is_empty() { out.push("no rows"); continue }
+        for r in g.rows { out.push("(${std.text.join(r.vals.map({ v => shown(v, false) }), ", ")})") }
+    }
+    std.text.join(out, " ")
+}
+
+// ---- one run ----------------------------------------------------------------
+
+/// When every rehearsal begins: 2027-01-01.
+const START: std.time.Timestamp = std.time.Timestamp { ns: 1798761600000000000 }
+/// How long each message takes.
+const MESSAGE: u64 = 1000000
+
+/// A request on the connection of its sender. With `asked` it has a question that is not answered. It can begin when `after`,
+/// the request before it of the same person, has ended, and has `started` when its first turn has come. `heard` is the part of an answer that came before it had to wait,
+/// and `broke` says that a connection to the database broke during this try.
+struct Caller {
+    client: u64, after: Option<u64>, begun: bool, started: bool, waits: bool, broke: bool, start: std.time.Timestamp,
+    heard: Vec<u8>, had: Vec<Heard>, asked: Option<Ask>, r: Request,
+}
+
+fn Caller.is_time(c: Caller) -> bool { c.r.who == "time" }
+
+/// Runs a part up to its next question. Gives its end, if it came there.
+fn go_on(app: fn(Job) -> Step, part: Part, start: std.time.Timestamp, had: Vec<Heard>) -> (Option<Ask>, Option<str>) {
+    let got = app(Job { part: part.clone(), start, had: had.clone() })
+    (got.next.clone(), if got.next is .None { .Some(got.told.clone()) } else { .None })
+}
+
+/// Runs the setup or the check, with nobody else there.
+fn alone(app: fn(Job) -> Step, part: Part, mut db: pgd.Inside) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Clock } fails { pgd.Halted } {
+    let client = db.join()?
+    let start = std.sys.Clock.wall()
+    let had: Vec<Heard> = []
+    while true {
+        let (next, told) = go_on(app, part, start, had)
+        let .Some(a) = next else { db.leave(client)?; return told ?? "" }
+        db.say(client, a.bytes())?
+        had.push(Heard { reply: a.reply(read(db.hear(client))), at: std.sys.Clock.wall() })
+    }
+    ""
+}
+
+fn requests(lines: Vec<str>) -> Vec<Request> {
+    let out: Vec<Request> = []
+    for l in lines {
+        let at = l.find(": ") ?? l.len()
+        out.push(Request { who: l[..at].clone(), does: if at == l.len() { "" } else { l[at + 2..].clone() }, answer: .None, tries: 1 })
+    }
+    out
+}
+
+/// "11 min" in nanoseconds, or nothing if it is not a time.
+fn span(s: str) -> Option<u64> {
+    let words = s.split(" ")
+    if words.len() != 2 { return .None }
+    let n = std.num.parse_u64(words[0]) catch { _ => return .None }
+    let ms: u64 = match words[1] { "ms" => 1, "s" => 1000, "min" => 60000, "h" => 3600000, "days" | "day" => 86400000, _ => return .None }
+    if n > 100000 { .None } else { .Some(n * ms * 1000000) }
+}
+
+/// The harm of one run: at which write the power goes, or at which point a connection breaks.
+@derive(Copy, Eq)
+enum Hit { No, Cut(u64), Lost(u64) }
+
+/// How a run chooses who comes next: first as `turns` say, then by the dice, or always the first who can.
+struct Plan { turns: Vec<u64>, dice: Option<u64> = .None, hit: Hit = .No }
+
+/// `writes` and `points` say how many places for a harm there were, and `hit` whether it happened.
+struct Played { why: str, story: Vec<str>, picks: Vec<(u64, u64)>, hit: bool, writes: u64, points: u64 }
+
+/// Everybody in one run. A connection can break at each of the `points`, and does at number `breaks`.
+struct World { db: pgd.Inside, all: Vec<Caller>, story: Vec<str>, points: u64, breaks: u64 }
+
+/// Whether the connection breaks here.
+fn World.breaks_here(mut w: World) -> bool { w.points += 1; w.points == w.breaks }
+
+/// Lets everybody begin who can: those who have not, and whose last request has ended.
+fn World.begin(mut w: World) {
+    for i in 0..w.all.len() {
+        if w.all[i].begun { continue }
+        if w.all[i].after is .Some(k) {
+            if w.all[k].r.answer is .None { continue }
+            w.all[i].client = w.all[k].client
+        }
+        w.all[i].begun = true
+    }
+}
+
+/// The request comes in now.
+fn World.start(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Clock } {
+    w.all[i].started = true
+    w.all[i].start = std.sys.Clock.wall()
+    w.settle(app, i)
+}
+
+/// Runs the request on, and at its end tells its sender the answer. Who asks again does so at a later turn.
+fn World.settle(mut w: World, app: fn(Job) -> Step, i: u64) {
+    let (next, told) = go_on(app, .Do(w.all[i].r.clone()), w.all[i].start, w.all[i].had.clone())
+    w.all[i].asked = next
+    let .Some(t) = told else { return }
+    let who = w.all[i].r.who.clone()
+    if w.breaks_here() { w.story.push("$who would be told: $t. But the connection breaks, and nothing arrives") }
+    else {
+        w.story.push("$who is told: $t")
+        if !(w.all[i].broke && t.starts_with("failed: ")) { w.all[i].r.answer = .Some(t); return }
+    }
+    w.story.push("$who asks again: ${w.all[i].r.does}")
+    w.all[i].r.tries += 1
+    w.all[i].broke = false
+    w.all[i].had = []
+    w.all[i].started = false
+}
+
+/// The connection of this request to the database is gone. The next question goes over a new one.
+fn World.lose(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } fails { pgd.Halted } {
+    w.db.leave(w.all[i].client)?
+    w.all[i].client = w.db.join()?
+    w.all[i].broke = true
+    w.all[i].waits = false
+    w.all[i].heard = []
+    w.all[i].had.push(Heard { reply: .Lost, at: std.sys.Clock.wall() })
+    w.settle(app, i)
+}
+
+/// Sends the question of request `i`.
+fn World.send(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sim.ClockCtrl, std.sim.NetCtrl, Plug } fails { pgd.Halted } {
+    let .Some(a) = w.all[i].asked else { return }
+    std.sim.Env.advance_ns(MESSAGE)
+    w.story.push("${w.all[i].r.who}: ${a.shown()}")
+    if !w.db.has(w.all[i].client) { w.story.push("    the database has closed this connection"); w.lose(app, i)?; return }
+    if w.breaks_here() { w.story.push("    the connection breaks before this arrives"); w.lose(app, i)?; return }
+    // When the disk fails the database may stop, but what it has sent has been sent.
+    try { w.db.say(w.all[i].client, a.bytes())? } catch { e => if !Plug.is_cut() { fail e } }
+    w.all[i].heard = w.db.hear(w.all[i].client)
+    let x = read(w.all[i].heard)
+    if w.breaks_here() {
+        w.story.push(if x.ready { "    -> ${x.shown()}. But the connection breaks, and the answer is lost" } else { "    ... waits, and the connection breaks" })
+        w.lose(app, i)?
+    } else if x.ready { w.hears(app, i, x) }
+    else if !Plug.is_cut() { w.all[i].waits = true; w.story.push("    ... waits") }
+}
+
+/// The answer to the question of request `i` has come.
+fn World.hears(mut w: World, app: fn(Job) -> Step, i: u64, x: Answer) needs { std.sys.Clock } {
+    let .Some(q) = w.all[i].asked else { return }
+    w.story.push(if w.all[i].waits { "    ${w.all[i].r.who} goes on -> ${x.shown()}" } else { "    -> ${x.shown()}" })
+    w.all[i].waits = false
+    w.all[i].heard = []
+    w.all[i].had.push(Heard { reply: q.reply(x), at: std.sys.Clock.wall() })
+    w.settle(app, i)
+}
+
+/// Looks who has waited long enough.
+fn World.wake(mut w: World, app: fn(Job) -> Step) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } fails { pgd.Halted } {
+    for i in 0..w.all.len() {
+        if !w.all[i].waits { continue }
+        if !w.db.has(w.all[i].client) { w.story.push("    the database closes the connection of ${w.all[i].r.who}"); w.lose(app, i)?; continue }
+        w.all[i].heard.push_bytes(w.db.hear(w.all[i].client))
+        let x = read(w.all[i].heard)
+        if x.ready { w.hears(app, i, x) }
+    }
+}
+
+/// One of `n` ways: as the plan says, then by the dice, or the first. `same` is the way that goes on as before.
+fn Played.choose(mut p: Played, plan: Plan, mut dice: std.Tape, n: u64, same: Option<u64>) -> u64 {
+    if n < 2 { return 0 }
+    let at = p.picks.len()
+    let k = 0u64
+    if at < plan.turns.len() { k = plan.turns[at] % n }
+    else if plan.dice is .Some(_) { k = if same is .Some(x) && dice.pick(3) == 0 { x } else { dice.pick(n) } }
+    p.picks.push((k, n))
+    k
+}
+
+fn run(app: fn(Job) -> Step, lines: Vec<str>, plan: Plan) -> Played needs { std.sys.Fs } {
+    let p = Played { why: "", story: [], picks: [], hit: false, writes: 0, points: 0 }
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimNet, std.sim.SimDisk, std.sim.SimClock, std.sys.SimFs, OnCable, Plug.Test, std.sys.Random.Fixed } {
+        try {
+            std.sim.ClockCtrl.set_wall_base(START.ns)
+            let db = pgd.Inside.open("/app.db")?
+            let first = alone(app, .Setup, mut db)?
+            if first.len() != 0 { p.why = "the setup $first"; return p }
+            let w = World { db, all: [], story: [], points: 0, breaks: if plan.hit is .Lost(n) { n } else { 0 } }
+            for r in requests(lines) {
+                if r.who == "time" && span(r.does) is .None { p.why = "\"${r.does}\" is not a time such as 11 min"; return p }
+                let after: Option<u64> = .None
+                for j in 0..w.all.len() { if w.all[j].r.who == r.who { after = .Some(j) } }
+                let client = if after is .None && r.who != "time" { w.db.join()? } else { 0 }
+                w.all.push(Caller { client, after, begun: false, started: false, waits: false, broke: false, start: START, heard: [], had: [], asked: .None, r: r.clone() })
+            }
+            Plug.arm(if plan.hit is .Cut(n) { n } else { 0 })
+            let dice = std.tape.fresh(plan.dice ?? 0)
+            let last = 0u64
+            w.begin()
+            while !Plug.is_cut() {
+                let can: Vec<u64> = []
+                for i in 0..w.all.len() {
+                    let c = w.all[i].clone()
+                    if c.begun && !c.waits && c.r.answer is .None { can.push(i) }
+                }
+                if can.is_empty() { break }
+                // Now and then the same person goes on, so that not all orders are mixed alike.
+                let k = p.choose(plan, mut dice, can.len(), can.find_index({ x => x == last }))
+                let i = can[k]
+                last = i
+                if w.all[i].is_time() {
+                    // Who has not begun may have come just before, so that the time passes while their first statement is on its way.
+                    for j in can { if !w.all[j].is_time() && !w.all[j].started && p.choose(plan, mut dice, 2, .None) == 1 { w.start(app, j) } }
+                    w.story.push("(${w.all[i].r.does} pass)")
+                    std.sim.Env.advance_ns(span(w.all[i].r.does) ?? 0)
+                    w.db.look_at_the_clock()?
+                    w.all[i].r.answer = .Some("")
+                } else {
+                    if !w.all[i].started { w.start(app, i) }
+                    w.send(app, i)?
+                }
+                w.wake(app)?
+                w.begin()
+            }
+            let cut = Plug.is_cut()
+            p.hit = cut || (w.breaks != 0 && w.points >= w.breaks)
+            p.writes = Plug.made()
+            p.points = w.points
+            if cut { w.story.push("*** the power goes, and comes back ***") }
+            p.story = w.story.clone()
+            let ended: Vec<Request> = []
+            for c in w.all { if !c.is_time() { ended.push(c.r.clone()) } }
+            if !cut && ended.any({ r => r.answer is .None }) { p.why = "somebody waits for ever"; return p }
+            w.db.close()
+            Plug.arm(0)
+            if cut { std.sim.Env.disk_crash() }
+            // Always from the file, as after a new start.
+            let after = pgd.Inside.open("/app.db")?
+            p.why = alone(app, .Check(ended), mut after)?
+            after.close()
+        } catch { e => p.why = "the database stopped: ${e.why}" }
+    }
+    p
+}
+
+// ---- seeds ------------------------------------------------------------------
+
+/// The turns without the zeros at the end, which mean nothing.
+fn turns_of(p: Played) -> Vec<u64> {
+    let out: Vec<u64> = p.picks.map({ x => x.0 })
+    while !out.is_empty() && out[out.len() - 1] == 0 { let _ = out.pop() ?? 0 }
+    out
+}
+
+/// Whose turn it was each time that there was a choice; then after a slash the write at which the power went, or after
+/// a tilde the point at which a connection broke.
+fn seed_of(turns: Vec<u64>, hit: Hit) -> str {
+    let s = std.text.join(turns.map({ t => "$t" }), ".")
+    match hit { .No => s, .Cut(n) => "$s/$n", .Lost(n) => "$s~$n" }
+}
+
+fn plan_of(seed: str) -> Plan {
+    let mark = if seed.contains("/") { "/" } else { "~" }
+    let parts = seed.split(mark)
+    let turns: Vec<u64> = []
+    if !parts[0].is_empty() { for t in parts[0].split(".") { turns.push(std.num.parse_u64(t) ?? 0) } }
+    let n = if parts.len() > 1 { std.num.parse_u64(parts[1]) ?? 0 } else { 0 }
+    Plan { turns, hit: if n == 0 { .No } else if mark == "/" { .Cut(n) } else { .Lost(n) } }
+}
+
+fn bad_of(p: Played, lines: Vec<str>, hit: Hit) -> Bad { Bad { why: p.why.clone(), story: p.story.clone(), lines: lines.clone(), seed: seed_of(turns_of(p), hit) } }
+
+/// Plays one run again.
+pub fn again(lines: Vec<str>, app: fn(Job) -> Step, seed: str) -> Option<Bad> needs { std.sys.Fs } {
+    let plan = plan_of(seed)
+    let p = run(app, lines, plan)
+    if p.why.is_empty() { .None } else { .Some(bad_of(p, lines, plan.hit)) }
+}
+
+// ---- many runs --------------------------------------------------------------
+
+fn no_outcome() -> Outcome { Outcome { orders: 0, cuts: 0, losses: 0, bad: .None } }
+
+/// Plays one run and counts it. True when it went wrong.
+fn Outcome.tries(mut o: Outcome, app: fn(Job) -> Step, lines: Vec<str>, plan: Plan) -> (bool, Played) needs { std.sys.Fs } {
+    let p = run(app, lines, plan)
+    match plan.hit { .No => o.orders += 1, .Cut(_) => o.cuts += 1, .Lost(_) => o.losses += 1 }
+    if !p.why.is_empty() { o.bad = .Some(smaller(app, bad_of(p, lines, plan.hit))) }
+    (!p.why.is_empty(), p)
+}
+
+/// Each request to its end before the next one: what an ordinary test does.
+pub fn in_turn(lines: Vec<str>, app: fn(Job) -> Step) -> Outcome needs { std.sys.Fs } {
+    let out = no_outcome()
+    let _ = out.tries(app, lines, Plan { turns: [] })
+    out
+}
+
+/// More runs than this are too many to try all.
+const MOST: u64 = 20000
+
+/// Plays every order of the requests' statements, and each of them again with the harm at every place where it can happen.
+/// Stops at the first that goes wrong. When there are too many, that is wrong too: then take `some_orders`.
+pub fn every_order(lines: Vec<str>, app: fn(Job) -> Step, harm: Harm) -> Outcome needs { std.sys.Fs } {
+    let out = no_outcome()
+    let turns: Vec<u64> = []
+    while true {
+        let (wrong, p) = out.tries(app, lines, Plan { turns: turns.clone() })
+        if wrong { return out }
+        if harm is .Power | .Any { for at in 1..=p.writes { if out.tries(app, lines, Plan { turns: turns.clone(), hit: .Cut(at) }).0 { return out } } }
+        if harm is .Lost | .Any { for at in 1..=p.points { if out.tries(app, lines, Plan { turns: turns.clone(), hit: .Lost(at) }).0 { return out } } }
+        if out.orders + out.cuts + out.losses > MOST { out.bad = .Some(Bad { why: "there are too many orders to try all: use some_orders", story: [], lines: lines.clone(), seed: "" }); return out }
+        // The last choice that has another way takes it.
+        let k = p.picks.len()
+        while k > 0 && p.picks[k - 1].0 + 1 >= p.picks[k - 1].1 { k -= 1 }
+        if k == 0 { return out }
+        turns = []
+        for x in p.picks[0..k] { turns.push(x.0) }
+        turns[k - 1] += 1
+    }
+    out
+}
+
+/// A random place for the harm in a run like this one.
+fn place(harm: Harm, p: Played, mut dice: std.Tape) -> Hit {
+    let power = match harm { .None => return .No, .Power => true, .Lost => false, .Any => dice.pick(2) == 0 }
+    if power { if p.writes == 0 { .No } else { .Cut(1 + dice.pick(p.writes)) } } else if p.points == 0 { .No } else { .Lost(1 + dice.pick(p.points)) }
+}
+
+/// Plays `count` random orders, and each of them again with the harm at a random place. What goes wrong
+/// is made smaller. The same `seed` gives the same orders.
+pub fn some_orders(lines: Vec<str>, app: fn(Job) -> Step, harm: Harm, count: u64, seed: u64) -> Outcome needs { std.sys.Fs } {
+    let out = no_outcome()
+    let dice = std.tape.fresh(seed)
+    for _ in 0..count {
+        let (wrong, p) = out.tries(app, lines, Plan { turns: [], dice: .Some(dice.pick(1000000000)) })
+        if wrong { return out }
+        let hit = place(harm, p, mut dice)
+        if hit is .No { continue }
+        if out.tries(app, lines, Plan { turns: turns_of(p), hit }).0 { return out }
+    }
+    out
+}
+
+// ---- making a failure smaller ------------------------------------------------
+
+/// How long a failure takes to read.
+fn size(b: Bad) -> u64 {
+    let sum = 0u64
+    for t in plan_of(b.seed).turns { sum += 1 + t }
+    b.lines.len() * 1000000 + b.story.len() * 1000 + sum
+}
+
+/// Tries this instead, and keeps it if it goes wrong too, in any way, and is smaller.
+fn better(app: fn(Job) -> Step, mut b: Bad, lines: Vec<str>, plan: Plan) -> bool needs { std.sys.Fs } {
+    let p = run(app, lines, plan)
+    if p.why.is_empty() || (plan.hit != .No && !p.hit) { return false }
+    let n = bad_of(p, lines, plan.hit)
+    if size(n) >= size(b) { return false }
+    b = n
+    true
+}
+
+/// The same trouble with fewer requests, fewer changes of turn and an earlier harm, as far as a few hundred tries lead.
+fn smaller(app: fn(Job) -> Step, found: Bad) -> Bad needs { std.sys.Fs } {
+    let b = found.clone()
+    let harm: Harm = match plan_of(b.seed).hit { .No => .None, .Cut(_) => .Power, .Lost(_) => .Lost }
+    let dice = std.tape.fresh(1)
+    // Without one of the requests, in some random orders.
+    let i = 0u64
+    while i < b.lines.len() && b.lines.len() > 1 {
+        let fewer: Vec<str> = []
+        for k in 0..b.lines.len() { if k != i { fewer.push(b.lines[k].clone()) } }
+        let done = false
+        for _ in 0..25 {
+            let any = dice.pick(1000000000)
+            let hit: Hit = if harm is .None { .No } else { place(harm, run(app, fewer, Plan { turns: [], dice: .Some(any) }), mut dice) }
+            if better(app, mut b, fewer, Plan { turns: [], dice: .Some(any), hit }) { done = true; break }
+        }
+        if !done { i += 1 }
+    }
+    // The same requests with simpler turns.
+    let go = true
+    for _ in 0..8 {
+        if !go { break }
+        go = false
+        let was = plan_of(b.seed)
+        let turns = was.turns.clone()
+        let lines = b.lines.clone()
+        for k in 0..turns.len() {
+            // Without turn k, and with the first who can in its place.
+            let less: Vec<u64> = []
+            for x in 0..turns.len() { if x != k { less.push(turns[x]) } }
+            if better(app, mut b, lines, Plan { turns: less, hit: was.hit }) { go = true; break }
+            let zero = turns.clone()
+            zero[k] = 0
+            if zero != turns && better(app, mut b, lines, Plan { turns: zero, hit: was.hit }) { go = true; break }
+        }
+        if go { continue }
+        let at = match was.hit { .No => 1, .Cut(n) | .Lost(n) => n }
+        for x in 1..at { if better(app, mut b, lines, Plan { turns: turns.clone(), hit: if was.hit is .Cut(_) { .Cut(x) } else { .Lost(x) } }) { go = true; break } }
+    }
+    b
+}

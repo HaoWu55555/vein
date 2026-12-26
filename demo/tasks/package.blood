@@ -1,0 +1,11 @@
+/// vein's example app, a list of tasks, in a rehearsal. `store.blood` is the file of the app, unchanged.
+Package {
+    name: "tasks"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio, .Tty]
+    deps: [
+        Dep { name: "vein", source: .Git { url: "https://github.com/HaoWu55555/vein.git", rev: "0176383c58f6c079ca9d2d5028c3235047c18dc6", path: "vein" }, caps: [.Clock, .Random] }
+        Dep { name: "vein.pg", source: .Git { url: "https://github.com/HaoWu55555/vein.git", rev: "0176383c58f6c079ca9d2d5028c3235047c18dc6", path: "pg" }, caps: [.Clock, .Random] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "rehearse", caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio, .Tty], allow_ffi: true }
+    ]
+}

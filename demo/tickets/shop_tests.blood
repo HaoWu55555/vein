@@ -1,0 +1,83 @@
+/// The shop with each way to buy, tried in an ordinary order, in every order, and in random ones.
+namespace tickets
+
+fn told(got: bool) -> str { if got { "you have a seat" } else { "sold out" } }
+
+fn hasty(job: rehearse.Job) -> rehearse.Step { provide { rehearse.Replay(job) } { rehearse.play(job, { => try setup() }, { who, _ => try { told(buy(1, who)?) } }, { all => try wrong(all) }) } }
+fn two_steps(job: rehearse.Job) -> rehearse.Step { provide { rehearse.Replay(job) } { rehearse.play(job, { => try setup() }, { who, _ => try { told(buy_in_two_steps(1, who)?) } }, { all => try wrong(all) }) } }
+fn safe(job: rehearse.Job) -> rehearse.Step { provide { rehearse.Replay(job) } { rehearse.play(job, { => try setup() }, { who, _ => try { told(buy_safely(1, who)?) } }, { all => try wrong(all) }) } }
+
+/// What must hold, whatever happened: one seat, sold at most once, and whoever was told so has it.
+fn wrong(all: Vec<rehearse.Request>) -> str needs { sql.Db } fails { sql.Error } {
+    let have = buyers(1)?
+    let left = Show.all().where({ s => s.id.is(1) }).only({ move s => s.seats_left }).one()?
+    if have.len() > 1 { return "one seat was sold to ${std.text.join(have, " and ")}" }
+    if have.len().to_i64() + left != 1 { return "$left seats are left, and ${have.len()} tickets sold" }
+    for r in all { if r.answer is .Some(t) && t == told(true) && !have.contains(r.who) { return "${r.who} was told of a seat and has none" } }
+    ""
+}
+
+const FIVE: [str; 6] = ["Ann: buy", "Bob: buy", "Cem: buy", "Dee: buy", "Eve: buy", "Ann: buy again"]
+fn five() -> Vec<str> { FIVE.to_vec() }
+
+test "one after the other, the second buyer finds no seat" {
+    provide { rehearse.Nowhere } { rehearse.in_turn(["Ann: buy", "Bob: buy"], hasty).holds() }
+}
+
+test "every order: the seat is sold twice, and the seed plays it again" {
+    provide { rehearse.Nowhere } {
+        let .Some(b) = rehearse.every_order(["Ann: buy", "Bob: buy"], hasty, .None).bad else { std.test.fail_msg("nothing found"); return }
+        dbg(b.text())
+        assert b.why.starts_with("one seat was sold to ")
+        let .Some(same) = rehearse.again(b.lines, hasty, b.seed) else { std.test.fail_msg("the seed ${b.seed} gives something else"); return }
+        assert same.why == b.why && same.story == b.story && same.seed == b.seed
+    }
+}
+
+test "every order: without a transaction only a power cut loses the seat" {
+    provide { rehearse.Nowhere } {
+        rehearse.every_order(["Ann: buy", "Bob: buy"], two_steps, .None).holds()
+        let .Some(b) = rehearse.every_order(["Ann: buy", "Bob: buy"], two_steps, .Any).bad else { std.test.fail_msg("nothing found"); return }
+        dbg(b.text())
+        assert b.why == "0 seats are left, and 0 tickets sold" && b.lines.len() == 1
+    }
+}
+
+test "every order: the safe way holds, with a power cut at every write" {
+    provide { rehearse.Nowhere } {
+        let o = rehearse.every_order(["Ann: buy", "Bob: buy"], safe, .Any)
+        o.holds()
+        dbg("${o.orders} orders, ${o.cuts} power cuts")
+        assert o.orders > 10 && o.cuts > 100
+    }
+}
+
+test "random orders: among five buyers the trouble is found, and told with two" (seed: u64) {
+    provide { rehearse.Nowhere } {
+        let o = rehearse.some_orders(five(), hasty, .None, 200, seed)
+        let .Some(b) = o.bad else { std.test.fail_msg("nothing found"); return }
+        if b.lines.len() != 2 { std.test.fail_msg("found after ${o.orders} orders, but told with ${b.lines.len()} requests: ${b.text()}") }
+        assert rehearse.again(b.lines, hasty, b.seed) is .Some(same) && same.story == b.story
+    }
+}
+
+test "random orders: a lost seat is told with one buyer" (seed: u64) {
+    provide { rehearse.Nowhere } {
+        let o = rehearse.some_orders(five(), two_steps, .Any, 400, seed)
+        let .Some(b) = o.bad else { std.test.fail_msg("nothing found"); return }
+        if b.lines.len() != 1 { std.test.fail_msg("told with ${b.lines.len()} requests: ${b.text()}") }
+    }
+}
+
+test "random orders: the safe way holds for five buyers, with power cuts" (seed: u64) {
+    provide { rehearse.Nowhere } { rehearse.some_orders(five(), safe, .Any, 150, seed).holds() }
+}
+
+/// The database ends the connection of who leaves a transaction open for five minutes. Then they have to ask again.
+test "every order: a long pause in the middle of buying does no harm" {
+    provide { rehearse.Nowhere } {
+        let o = rehearse.every_order(["Ann: buy", "Bob: buy", "time: 6 min"], safe, .None)
+        o.holds()
+        assert o.orders > 100
+    }
+}

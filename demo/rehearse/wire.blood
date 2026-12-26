@@ -1,0 +1,171 @@
+/// The client's half of the protocol. Values are sent and read as `sql.pg` does it.
+namespace rehearse;
+
+const HEX: str = "0123456789abcdef"
+
+fn hex(b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\\x")
+    for x in b { out.push_byte(HEX.byte((x / 16).to_u64())); out.push_byte(HEX.byte((x % 16).to_u64())) }
+    out.to_str() ?? ""
+}
+
+fn digit(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else { c - '0' } }
+
+fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = 2u64
+    while i + 1 < s.len() { out.push(digit(s.byte(i)) * 16 + digit(s.byte(i + 1))); i += 2 }
+    out
+}
+
+/// The type of a value, or 0 when the server has to find out; whether it is binary; and its bytes, or none for NULL.
+fn sent(v: sql.Val) -> (u64, bool, Option<Vec<u8>>) {
+    match v {
+        .Null => (0, false, .None)
+        .Bool(b) => (16, false, .Some(std.bytes.of_str(if b { "t" } else { "f" })))
+        .Int(n) => (20, false, .Some(std.bytes.of_str("$n")))
+        .Real(x) => (701, false, .Some(std.bytes.of_str("$x")))
+        .Text(s) => (0, false, .Some(std.bytes.of_str(s)))
+        .Bytes(b) => (17, false, .Some(std.bytes.of_str(hex(b))))
+        .Ext { tag, binary, bytes, .. } => (tag.to_u64(), binary, .Some(bytes.clone()))
+    }
+}
+
+/// A value for a story.
+fn shown(v: sql.Val, quoted: bool) -> str {
+    match v {
+        .Null => "NULL"
+        .Text(s) => if quoted { "'$s'" } else { s.clone() }
+        .Ext { binary: true, bytes, .. } => hex(bytes)
+        _ => { let (_, _, b) = sent(v); std.text.from_utf8(b ?? []) ?? "?" }
+    }
+}
+
+/// One statement with its values: Parse, Bind, Describe, Execute.
+fn put_run(mut out: Vec<u8>, x: Run) {
+    let body: Vec<u8> = []
+    pgd.put_cstr(mut body, "")
+    pgd.put_cstr(mut body, x.text)
+    pgd.put_u16(mut body, x.params.len())
+    for p in x.params { let (type, _, _) = sent(p); pgd.put_u32(mut body, type) }
+    pgd.message(mut out, "P", body)
+    body = []
+    pgd.put_cstr(mut body, "")
+    pgd.put_cstr(mut body, "")
+    pgd.put_u16(mut body, x.params.len())
+    for p in x.params { let (_, binary, _) = sent(p); pgd.put_u16(mut body, if binary { 1 } else { 0 }) }
+    pgd.put_u16(mut body, x.params.len())
+    for p in x.params {
+        let (_, _, bytes) = sent(p)
+        if bytes is .Some(b) { pgd.put_u32(mut body, b.len()); body.push_bytes(b) } else { pgd.put_u32(mut body, 4294967295) }
+    }
+    pgd.put_u16(mut body, 0)
+    pgd.message(mut out, "B", body)
+    pgd.message(mut out, "D", b"P\x00")
+    pgd.message(mut out, "E", b"\x00\x00\x00\x00\x00")
+}
+
+/// Several statements at once, without values.
+fn scripted(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let body: Vec<u8> = []
+    pgd.put_cstr(mut body, text)
+    pgd.message(mut out, "Q", body)
+    out
+}
+
+fn number(b: [u8], at: u64, size: u64) -> u64 {
+    let n = 0u64
+    for i in at..at + size { n = n * 256 + b[i].to_u64() }
+    n
+}
+
+fn word(b: [u8], from: u64) -> str {
+    let end = from
+    while end < b.len && b[end] != 0 { end += 1 }
+    std.text.from_utf8(b[from..end].to_vec()) ?? "?"
+}
+
+fn value(type: u64, s: str) -> sql.Val {
+    match type {
+        16 => .Bool(s == "t")
+        20 | 21 | 23 | 26 => .Int(std.num.parse_i64(s) ?? 0)
+        700 | 701 => .Real(std.num.parse_f64(s) ?? 0.0)
+        17 => .Bytes(unhex(s))
+        _ => .Text(s.clone())
+    }
+}
+
+/// What one statement gave.
+struct Got { columns: Vec<str>, types: Vec<u64>, rows: Vec<sql.Record>, tag: str }
+
+/// All that the server sent. `ready` says that it waits for the next question; `code` and `text` are of an error.
+struct Answer { list: Vec<Got>, code: str, text: str, ready: bool }
+
+fn nothing() -> Got { Got { columns: [], types: [], rows: [], tag: "" } }
+
+fn read(b: [u8]) -> Answer {
+    let a = Answer { list: [], code: "", text: "", ready: false }
+    let g = nothing()
+    let at = 0u64
+    while at + 5 <= b.len {
+        let size = number(b, at + 1, 4)
+        let body = b[at + 5..at + 1 + size].to_vec()
+        match b[at] {
+            // T: the columns
+            84 => {
+                let k = 2u64
+                for _ in 0..number(body, 0, 2) {
+                    let name = word(body, k)
+                    k += name.len() + 1
+                    g.types.push(number(body, k + 6, 4))
+                    g.columns.push(name)
+                    k += 18
+                }
+            }
+            // D: a row
+            68 => {
+                let vals: Vec<sql.Val> = []
+                let k = 2u64
+                for c in 0..number(body, 0, 2) {
+                    let n = number(body, k, 4)
+                    k += 4
+                    if n == 4294967295 { vals.push(.Null); continue }
+                    vals.push(value(g.types[c], std.text.from_utf8(body[k..k + n].to_vec()) ?? "?"))
+                    k += n
+                }
+                g.rows.push(sql.Record { vals })
+            }
+            // C: one statement is done
+            67 => { g.tag = word(body, 0); a.list.push(std.mem.replace(mut g, nothing())) }
+            // E: an error, made of fields
+            69 => {
+                let k = 0u64
+                while k < body.len() && body[k] != 0 {
+                    let kind = body[k]
+                    let s = word(body, k + 1)
+                    k += s.len() + 2
+                    if kind == 67 { a.code = s } else if kind == 77 { a.text = s }
+                }
+            }
+            // Z: ready for the next one
+            90 => a.ready = true
+            _ => ()
+        }
+        at += 1 + size
+    }
+    a
+}
+
+fn error_of(code: str) -> sql.Error {
+    match code {
+        "23505" => .UniqueViolation
+        "23503" => .ForeignKeyViolation
+        "42601" => .Syntax { at: 0 }
+        "57014" | "55P03" => .Timeout
+        "40001" | "40P01" => .Busy
+        "25P02" => .Transaction
+        _ => if code.starts_with("23") { .Constraint } else { .Internal }
+    }
+}

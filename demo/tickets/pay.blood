@@ -1,0 +1,46 @@
+/// Paying for an order. Everybody begins with 100, and an order costs 30.
+namespace tickets.pay
+
+@derive(vein.Table)
+pub struct Account { pub name: str, pub balance: i64 }
+
+@derive(vein.Table)
+pub struct Payment { @vein.Table(auto: true) pub id: i64, pub account: str, pub order_no: str, pub amount: i64 }
+
+/// The orders that are paid, each once.
+@derive(vein.Table)
+pub struct Receipt { pub order_no: str }
+
+pub const PRICE: i64 = 30
+
+pub fn setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE account(name text PRIMARY KEY, balance bigint NOT NULL CHECK (balance >= 0));
+        CREATE TABLE payment(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, account text NOT NULL REFERENCES account(name), order_no text NOT NULL, amount bigint NOT NULL);
+        CREATE TABLE receipt(order_no text PRIMARY KEY);
+        INSERT INTO account VALUES ('Ann', 100), ('Bob', 100);
+        """)?
+}
+
+fn take(name: str, order_no: str) needs { sql.Db } fails { sql.Error } {
+    Account.all().where({ a => a.name.eq(name) }).update({ a => [a.balance.set(a.balance.minus(PRICE))] }).run()?
+    Payment.insert(Payment.New { account: name.clone(), order_no: order_no.clone(), amount: PRICE }).run()?
+    ()
+}
+
+/// All in one transaction: it is paid, or nothing happened. But when the reply is lost, who pays cannot know which, and pays again.
+pub fn pay(name: str, order_no: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx { t => provide { sql.InTx(t.id()) } { take(name, order_no)? } }?
+}
+
+/// The same, but the receipt comes first, and there is only one for each order. A second try finds it, and takes nothing.
+pub fn pay_once(name: str, order_no: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx { t => provide { sql.InTx(t.id()) } {
+        if Receipt.insert(Receipt.New { order_no: order_no.clone() }).or_ignore().run()? == 1 { take(name, order_no)? }
+    } }?
+}
+
+pub fn balance(name: str) -> i64 needs { sql.Db } fails { sql.Error } { Account.all().where({ a => a.name.eq(name) }).only({ move a => a.balance }).one()? }
+
+/// How often an order was paid.
+pub fn times_paid(order_no: str) -> u64 needs { sql.Db } fails { sql.Error } { Payment.all().where({ p => p.order_no.eq(order_no) }).only({ move p => p.id }).all()?.len() }

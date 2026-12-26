@@ -1,0 +1,9 @@
+// A workspace of its own, so that vein itself does not need blood-pg.
+Workspace {
+    members: ["rehearse", "tickets", "tasks"]
+    toolchain: "0.0.23"
+    grants: [
+        Grant { via: ["pgd", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["pgd", "history"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

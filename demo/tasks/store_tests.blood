@@ -1,0 +1,70 @@
+/// The app of vein's example, with several people at once and a power cut now and then.
+namespace tasks
+
+/// Two tasks of Ann are there at the start: 1 and 2.
+fn begin() needs { sql.Db } fails { sql.Error } {
+    setup()?
+    for title in ["Water the plants", "Buy ink"] { add(title, .Some("Ann"), .None, ["home"])? }
+}
+
+/// "add Zoe" adds a task that belongs to Zoe, "start" and "done" move both tasks, "list" counts what is there.
+fn asked(who: str, does: str) -> str needs { sql.Db } fails { sql.Error } {
+    match does {
+        "start" => "${move_all([1, 2], .Started)?} moved"
+        "done" => "${move_all([1, 2], .Done)?} moved"
+        "list" => "${list(Filter {})?.len()} listed"
+        _ => "task ${add("$who's task", .Some(does.replace("add ", "")), .Some(std.time.parse_date("2027-01-31") catch { _ => fail sql.Error.Usage }), [who.clone(), "it's, \"new\""])?}"
+    }
+}
+
+fn wrong(all: Vec<rehearse.Request>) -> str needs { sql.Db } fails { sql.Error } {
+    let lines = list(Filter {})?
+    if lines.len() < 2 { return "the first two tasks are gone" }
+    if lines[0].state != lines[1].state { return "only one of two tasks was moved" }
+    let added = 0u64
+    for r in all {
+        let .Some(answer) = r.answer else { continue }
+        if answer.starts_with("failed") { return "${r.who} (${r.does}) was told: $answer" }
+        if r.does is "start" | "done" && answer != "2 moved" { return "${r.who} was told: $answer" }
+        if !answer.starts_with("task ") { continue }
+        added += 1
+        let owner = r.does.replace("add ", "")
+        if !lines.any({ l => "task ${l.id}" == answer && l.owner == .Some(owner.clone()) && l.title == "${r.who}'s task" && l.tags.items == [r.who.clone(), "it's, \"new\""] && l.due is .Some(_) }) { return "${r.who} was told of $answer, which is not there as asked" }
+    }
+    let cut = all.any({ r => r.answer is .None })
+    if !cut && lines.len() != 2 + added { return "${lines.len()} tasks, and $added were added to 2" }
+    ""
+}
+
+fn app(job: rehearse.Job) -> rehearse.Step { provide { rehearse.Replay(job) } { rehearse.play(job, { => try begin() }, { who, does => try asked(who, does) }, { all => try wrong(all) }) } }
+
+test "every order: two people add a task for the same new person, with a power cut at every write" {
+    provide { rehearse.Nowhere } {
+        let o = rehearse.every_order(["Ann: add Zoe", "Bob: add Zoe"], app, .Power)
+        o.holds()
+        dbg("${o.orders} orders, ${o.cuts} power cuts")
+        assert o.orders > 10 && o.cuts > 50
+    }
+}
+
+test "every order: both tasks move together or not at all" {
+    provide { rehearse.Nowhere } {
+        let o = rehearse.every_order(["Ann: start", "Bob: done", "Cem: list"], app, .Any)
+        o.holds()
+        assert o.orders == 6 && o.cuts > 10
+    }
+}
+
+test "random orders: four people do seven things, with power cuts" (seed: u64) {
+    provide { rehearse.Nowhere } {
+        rehearse.some_orders(["Ann: add Zoe", "Bob: start", "Cem: add Zoe", "Dee: add Yan", "Bob: list", "Cem: done", "Ann: add Yan"], app, .Power, 60, seed).holds()
+    }
+}
+
+/// The app has no way to tell a second try from a second task.
+test "every order: when the answer is lost and somebody asks again, the task is there twice" {
+    provide { rehearse.Nowhere } {
+        let .Some(b) = rehearse.every_order(["Ann: add Zoe"], app, .Lost).bad else { std.test.fail_msg("nothing found"); return }
+        assert b.why.contains("1 were added to 2")
+    }
+}

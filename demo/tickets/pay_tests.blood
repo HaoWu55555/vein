@@ -1,0 +1,51 @@
+/// What people pay when connections break.
+namespace tickets.pay
+
+fn plain(job: rehearse.Job) -> rehearse.Step { provide { rehearse.Replay(job) } { rehearse.play(job, { => try setup() }, { who, order => try { pay(person(who), order)?; "paid" } }, { all => try wrong(all) }) } }
+fn once(job: rehearse.Job) -> rehearse.Step { provide { rehearse.Replay(job) } { rehearse.play(job, { => try setup() }, { who, order => try { pay_once(person(who), order)?; "paid" } }, { all => try wrong(all) }) } }
+
+/// "Ann on her phone" is Ann.
+fn person(who: str) -> str { who.split(" ")[0].clone() }
+
+fn wrong(all: Vec<rehearse.Request>) -> str needs { sql.Db } fails { sql.Error } {
+    let orders: Vec<str> = []
+    for r in all {
+        let n = times_paid(r.does)?
+        if n > 1 { return "${person(r.who)} paid $n times for ${r.does}" }
+        if r.answer is .Some(t) && t != "paid" { return "${r.who} was told: $t" }
+        if r.answer is .Some(_) && n == 0 { return "${r.who} was told that ${r.does} is paid, and it is not" }
+        if !orders.contains(r.does) { orders.push(r.does.clone()) }
+    }
+    for name in ["Ann", "Bob"] {
+        let paid = 0i64
+        for o in orders { if all.any({ r => r.does == o && person(r.who) == name }) { paid += times_paid(o)?.to_i64() } }
+        if balance(name)? != 100 - PRICE * paid { return "$name paid $paid times and has ${balance(name)?} left" }
+    }
+    ""
+}
+
+test "every order and every power cut: paying in a transaction holds" {
+    provide { rehearse.Nowhere } { rehearse.every_order(["Ann: order 1", "Bob: order 2"], plain, .Power).holds() }
+}
+
+test "every order: with a lost connection somebody pays twice" {
+    provide { rehearse.Nowhere } {
+        let .Some(b) = rehearse.every_order(["Ann: order 1", "Bob: order 2"], plain, .Lost).bad else { std.test.fail_msg("nothing found"); return }
+        dbg(b.text())
+        assert b.why.contains(" paid 2 times for order ") && b.lines.len() == 1
+        assert rehearse.again(b.lines, plain, b.seed) is .Some(same) && same.story == b.story
+    }
+}
+
+test "every order: with a receipt everybody pays once, whatever breaks" {
+    provide { rehearse.Nowhere } {
+        let o = rehearse.every_order(["Ann: order 1", "Bob: order 2"], once, .Any)
+        o.holds()
+        dbg("${o.orders} orders, ${o.cuts} power cuts, ${o.losses} lost connections")
+        assert o.cuts > 100 && o.losses > 100
+    }
+}
+
+test "random orders: one order from two devices at once is paid once" (seed: u64) {
+    provide { rehearse.Nowhere } { rehearse.some_orders(["Ann on her phone: order 1", "Ann on her laptop: order 1", "Bob: order 2", "Ann on her phone: order 3"], once, .Any, 80, seed).holds() }
+}

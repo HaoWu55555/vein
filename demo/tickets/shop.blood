@@ -1,0 +1,51 @@
+/// The shop: shows with a number of seats, and who has bought one.
+namespace tickets
+
+@derive(vein.Table)
+pub struct Show { pub id: i64, pub title: str, pub seats_left: i64 }
+
+@derive(vein.Table)
+pub struct Ticket { @vein.Table(auto: true) pub id: i64, pub show_id: i64, pub buyer: str }
+
+pub fn setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE show(id bigint PRIMARY KEY, title text NOT NULL, seats_left bigint NOT NULL CHECK (seats_left >= 0));
+        CREATE TABLE ticket(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, show_id bigint NOT NULL REFERENCES show(id), buyer text NOT NULL);
+        INSERT INTO show VALUES (1, 'Hamlet', 1);
+        """)?
+}
+
+fn write_ticket(show: i64, buyer: str) needs { sql.Db } fails { sql.Error } { Ticket.insert(Ticket.New { show_id: show, buyer: buyer.clone() }).run()?; () }
+
+/// Sells a seat if there is one left. It looks right: all in one transaction, and the table refuses fewer than no seats.
+pub fn buy(show: i64, buyer: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx { t => provide { sql.InTx(t.id()) } {
+        let left = Show.all().where({ s => s.id.is(show) }).only({ move s => s.seats_left }).one()?
+        if left == 0 { return false }
+        Show.all().where({ s => s.id.is(show) }).update({ s => [s.seats_left.to(left - 1)] }).run()?
+        write_ticket(show, buyer)?
+        true
+    } }?
+}
+
+/// The same, but the database looks and takes in one step.
+pub fn buy_safely(show: i64, buyer: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx { t => provide { sql.InTx(t.id()) } {
+        let took = Show.all().where({ s => s.id.is(show).and(s.seats_left.gt(0i64)) }).update({ s => [s.seats_left.set(s.seats_left.minus(1i64))] }).run()?
+        if took == 0 { return false }
+        write_ticket(show, buyer)?
+        true
+    } }?
+}
+
+/// Safe in every order, but in two steps without a transaction. When the power goes between them the seat is gone and nobody has it.
+pub fn buy_in_two_steps(show: i64, buyer: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let took = Show.all().where({ s => s.id.is(show).and(s.seats_left.gt(0i64)) }).update({ s => [s.seats_left.set(s.seats_left.minus(1i64))] }).run()?
+    if took == 0 { return false }
+    write_ticket(show, buyer)?
+    true
+}
+
+pub fn buyers(show: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    Ticket.all().where({ t => t.show_id.is(show) }).sort({ t => [t.id.asc()] }).only({ move t => t.buyer }).all()?
+}

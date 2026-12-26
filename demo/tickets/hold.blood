@@ -1,0 +1,41 @@
+/// One seat, which can be held for ten minutes before it is bought.
+namespace tickets.hold
+
+@derive(vein.Table)
+pub struct Seat { pub id: i64, pub held_by: Option<str>, pub held_until: Option<std.time.Timestamp>, pub sold_to: Option<str> }
+
+const HOLD: std.time.Duration = std.time.seconds(600)
+
+pub fn setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE seat(id bigint PRIMARY KEY, held_by text, held_until timestamptz, sold_to text);
+        INSERT INTO seat VALUES (1, NULL, NULL, NULL);
+        """)?
+}
+
+/// Holds the seat, if nobody else has it.
+pub fn reserve(who: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall()
+    let until = std.time.add(now, HOLD) catch { _ => fail sql.Error.Usage }
+    Seat.all()
+        .where({ s => s.id.is(1).and(s.sold_to.is(.None)).and(vein.any_of([s.held_until.is(.None), s.held_until.le(now), s.held_by.eq(who)])) })
+        .update({ s => [s.held_by.to(.Some(who.clone())), s.held_until.to(.Some(until))] }).run()? == 1
+}
+
+pub fn owner() -> Option<str> needs { sql.Db } fails { sql.Error } { Seat.all().where({ s => s.id.is(1) }).only({ move s => s.sold_to }).one()? }
+
+/// Looks whether the seat is still held, and then sells it. Time can pass in between.
+pub fn confirm(who: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let s = Seat.all().where({ s => s.id.is(1) }).map({ s => s.row() }).one()?
+    if s.sold_to == .Some(who.clone()) { return true }
+    let held = s.held_by == .Some(who.clone()) && s.held_until is .Some(t) && t > std.sys.Clock.wall()
+    if !held { return false }
+    Seat.all().where({ s => s.id.is(1) }).update({ s => [s.sold_to.to(.Some(who.clone()))] }).run()? == 1
+}
+
+/// Looks and sells in one step. Who asks again after a lost reply hears that the seat is theirs.
+pub fn confirm_safely(who: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall()
+    let sold = Seat.all().where({ s => s.id.is(1).and(s.sold_to.is(.None)).and(s.held_by.eq(who)).and(s.held_until.gt(now)) }).update({ s => [s.sold_to.to(.Some(who.clone()))] }).run()?
+    sold == 1 || owner()? == .Some(who.clone())
+}

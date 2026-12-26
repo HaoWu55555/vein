@@ -1,0 +1,46 @@
+/// The seat that is held, while time passes.
+namespace tickets.hold
+
+fn asked(who: str, does: str, safely: bool) -> str needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if does == "reserve" { return if reserve(who)? { "held for you" } else { "taken" } }
+    if (if safely { confirm_safely(who)? } else { confirm(who)? }) { "it is yours" } else { "too late" }
+}
+
+fn hasty(job: rehearse.Job) -> rehearse.Step { provide { rehearse.Replay(job) } { rehearse.play(job, { => try setup() }, { who, does => try asked(who, does, false) }, { all => try wrong(all) }) } }
+fn safe(job: rehearse.Job) -> rehearse.Step { provide { rehearse.Replay(job) } { rehearse.play(job, { => try setup() }, { who, does => try asked(who, does, true) }, { all => try wrong(all) }) } }
+
+/// Whoever was told that the seat is theirs has it, and nobody else does.
+fn wrong(all: Vec<rehearse.Request>) -> str needs { sql.Db } fails { sql.Error } {
+    let has = owner()?
+    for r in all {
+        let .Some(t) = r.answer else { continue }
+        if t.starts_with("failed: ") { return "${r.who} was told: $t" }
+        if t == "it is yours" && has != .Some(r.who.clone()) { return "${r.who} was told that the seat is theirs, and ${has ?? "nobody"} has it" }
+        if t == "too late" && has == .Some(r.who.clone()) { return "${r.who} was told that it is too late, and has the seat" }
+    }
+    ""
+}
+
+fn both() -> Vec<str> { ["Ann: reserve", "Ann: confirm", "Bob: reserve", "Bob: confirm", "time: 11 min"] }
+
+test "without time passing nothing is wrong" {
+    provide { rehearse.Nowhere } { rehearse.every_order(["Ann: reserve", "Ann: confirm", "Bob: reserve", "Bob: confirm"], hasty, .None).holds() }
+}
+
+test "every order: when the time runs out at the wrong moment, two people have the seat" {
+    provide { rehearse.Nowhere } {
+        let .Some(b) = rehearse.every_order(both(), hasty, .None).bad else { std.test.fail_msg("nothing found"); return }
+        dbg(b.text())
+        assert b.why.contains("was told that the seat is theirs") && b.lines.contains("time: 11 min")
+        assert rehearse.again(b.lines, hasty, b.seed) is .Some(same) && same.story == b.story
+    }
+}
+
+test "every order: looking and selling in one step holds, whatever breaks" {
+    provide { rehearse.Nowhere } {
+        let o = rehearse.every_order(both(), safe, .Any)
+        o.holds()
+        dbg("${o.orders} orders, ${o.cuts} power cuts, ${o.losses} lost connections")
+        assert o.orders > 50
+    }
+}

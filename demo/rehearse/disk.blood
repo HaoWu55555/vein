@@ -1,0 +1,40 @@
+/// A disk whose power can go at any write.
+namespace rehearse;
+
+@derive(Copy)
+priv struct Cable { made: u64, after: u64, cut: bool }
+
+shareable service Plug {
+    /// The power goes at change number `after` from now on; 0 is never.
+    fn arm(after: u64);
+    fn is_cut() -> bool;
+    /// How many changes there were since `arm`.
+    fn made() -> u64;
+    fn change() fails { std.sys.IoError };
+}
+
+layer Plug.Test(): Plug {
+    let cable: std.sync.Shared<std.sync.Mutex<Cable>> = std.sync.Shared.new_mutex<Cable>(Cable { made: 0, after: 0, cut: false })
+    fn arm(after: u64) { std.sync.Shared.with_mutex(cable) { mut c => c = Cable { made: 0, after, cut: false } } }
+    fn is_cut() -> bool { std.sync.Shared.with_mutex(cable) { mut c => c.cut } }
+    fn made() -> u64 { std.sync.Shared.with_mutex(cable) { mut c => c.made } }
+    fn change() fails { std.sys.IoError } {
+        let bad = std.sync.Shared.with_mutex(cable) { mut c =>
+            c.made += 1
+            if c.after != 0 && c.made >= c.after { c.cut = true }
+            c.cut
+        }
+        if bad { fail std.sys.io_of(std.os.EIO, "") }
+    }
+}
+
+layer OnCable: std.sys.Fs needs { std.sys.Fs, Plug } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { Plug.change()?; std.sys.Fs.write_at(fd, at, bytes)? }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { Plug.change()?; std.sys.Fs.write_all(fd, bytes)? }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } { Plug.change()?; std.sys.Fs.sync(fd, how)? }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { Plug.change()?; std.sys.Fs.sync_dir_os(dir)? }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { Plug.change()?; std.sys.Fs.truncate(fd, len)? }
+    fn remove(path: str) fails { std.sys.IoError } { Plug.change()?; std.sys.Fs.remove(path)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { Plug.change()?; std.sys.Fs.rename(from, to)? }
+    ..
+}
