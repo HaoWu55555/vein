@@ -91,8 +91,8 @@ Lock {
       name: "vein"
       url: "https://github.com/HaoWu55555/vein.git"
       version: "0.1.0"
-      commit: "0176383c58f6c079ca9d2d5028c3235047c18dc6"
-      hash: "blake3:26b65bfbfd56f73d2815caa7272560cd8a76eec223e39cceb9506ba8d0503251"
+      commit: "5a9c3d20bcf43892e8444cabb1f000bc025757da"
+      hash: "blake3:f652674c79a4f08f54819884b183ae10ce39b8226bed7ba729f11d13abc38051"
       path: "vein"
       deps: ["sql"]
       caps: [.Clock, .Random]
@@ -101,8 +101,8 @@ Lock {
       name: "vein.pg"
       url: "https://github.com/HaoWu55555/vein.git"
       version: "0.1.0"
-      commit: "0176383c58f6c079ca9d2d5028c3235047c18dc6"
-      hash: "blake3:2d0ee24f5fa2f375eb60b276fe63514661b1c1ac251f334acab912132e4d90c1"
+      commit: "5a9c3d20bcf43892e8444cabb1f000bc025757da"
+      hash: "blake3:ab70eed9a0eb826495b40376aaff91144f3499f47add8bd22563e2dd070787a9"
       path: "pg"
       deps: ["sql", "vein"]
       caps: [.Clock, .Random]
