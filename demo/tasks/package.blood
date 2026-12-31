@@ -1,11 +1,11 @@
 /// vein's example app, a list of tasks, in a rehearsal. `store.blood` is the file of the app, unchanged.
 Package {
     name: "tasks"
-    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
     deps: [
-        Dep { name: "vein", source: .Git { url: "https://github.com/HaoWu55555/vein.git", rev: "5a9c3d20bcf43892e8444cabb1f000bc025757da", path: "vein" }, caps: [.Clock, .Random] }
-        Dep { name: "vein.pg", source: .Git { url: "https://github.com/HaoWu55555/vein.git", rev: "5a9c3d20bcf43892e8444cabb1f000bc025757da", path: "pg" }, caps: [.Clock, .Random] }
+        Dep { name: "vein", source: .Git { url: "https://github.com/HaoWu55555/vein.git", rev: "bcaae2b07c9544599e13a7be5a20a43790c9d824", path: "vein" }, caps: [.Clock, .Random] }
+        Dep { name: "vein.pg", source: .Git { url: "https://github.com/HaoWu55555/vein.git", rev: "bcaae2b07c9544599e13a7be5a20a43790c9d824", path: "pg" }, caps: [.Clock, .Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
-        Dep { name: "rehearse", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty], allow_ffi: true }
+        Dep { name: "rehearse", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty], allow_ffi: true }
     ]
 }

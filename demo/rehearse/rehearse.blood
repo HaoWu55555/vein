@@ -207,7 +207,7 @@ fn go_on(app: fn(Job) -> Step, part: Part, start: std.time.Timestamp, had: Vec<H
 }
 
 /// Runs the setup or the check, with nobody else there.
-fn alone(app: fn(Job) -> Step, part: Part, mut db: pgd.Inside) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Clock } fails { pgd.Halted } {
+fn alone(app: fn(Job) -> Step, part: Part, mut db: pgd.Inside) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { pgd.Halted } {
     let client = db.join()?
     let start = std.sys.Clock.wall()
     let had: Vec<Heard> = []
@@ -292,7 +292,7 @@ fn World.settle(mut w: World, app: fn(Job) -> Step, i: u64) {
 }
 
 /// The connection of this request to the database is gone. The next question goes over a new one.
-fn World.lose(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } fails { pgd.Halted } {
+fn World.lose(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { pgd.Halted } {
     w.db.leave(w.all[i].client)?
     w.all[i].client = w.db.join()?
     w.all[i].broke = true
@@ -302,8 +302,11 @@ fn World.lose(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Net, s
     w.settle(app, i)
 }
 
+/// The database says that the disk failed, and the power is gone: that is the cut itself, and nobody hears it.
+fn of_the_cut(x: Answer) -> bool needs { Plug } { Plug.is_cut() && x.code is "58030" | "53100" }
+
 /// Sends the question of request `i`.
-fn World.send(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sim.ClockCtrl, std.sim.NetCtrl, Plug } fails { pgd.Halted } {
+fn World.send(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sim.ClockCtrl, std.sim.NetCtrl, Plug } fails { pgd.Halted } {
     let .Some(a) = w.all[i].asked else { return }
     std.sim.Env.advance_ns(MESSAGE)
     w.story.push("${w.all[i].r.who}: ${a.shown()}")
@@ -313,6 +316,7 @@ fn World.send(mut w: World, app: fn(Job) -> Step, i: u64) needs { std.sys.Net, s
     try { w.db.say(w.all[i].client, a.bytes())? } catch { e => if !Plug.is_cut() { fail e } }
     w.all[i].heard = w.db.hear(w.all[i].client)
     let x = read(w.all[i].heard)
+    if of_the_cut(x) { return }
     if w.breaks_here() {
         w.story.push(if x.ready { "    -> ${x.shown()}. But the connection breaks, and the answer is lost" } else { "    ... waits, and the connection breaks" })
         w.lose(app, i)?
@@ -331,13 +335,13 @@ fn World.hears(mut w: World, app: fn(Job) -> Step, i: u64, x: Answer) needs { st
 }
 
 /// Looks who has waited long enough.
-fn World.wake(mut w: World, app: fn(Job) -> Step) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } fails { pgd.Halted } {
+fn World.wake(mut w: World, app: fn(Job) -> Step) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Plug } fails { pgd.Halted } {
     for i in 0..w.all.len() {
         if !w.all[i].waits { continue }
         if !w.db.has(w.all[i].client) { w.story.push("    the database closes the connection of ${w.all[i].r.who}"); w.lose(app, i)?; continue }
         w.all[i].heard.push_bytes(w.db.hear(w.all[i].client))
         let x = read(w.all[i].heard)
-        if x.ready { w.hears(app, i, x) }
+        if x.ready && !of_the_cut(x) { w.hears(app, i, x) }
     }
 }
 
@@ -354,7 +358,7 @@ fn Played.choose(mut p: Played, plan: Plan, mut dice: std.Tape, n: u64, same: Op
 
 fn run(app: fn(Job) -> Step, lines: Vec<str>, plan: Plan) -> Played needs { std.sys.Fs } {
     let p = Played { why: "", story: [], picks: [], hit: false, writes: 0, points: 0 }
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimNet, std.sim.SimDisk, std.sim.SimClock, std.sys.SimFs, OnCable, Plug.Test, std.sys.Random.Fixed } {
+    provide { std.tasks.Tasks.Deterministic, std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimNet, std.sim.SimDisk, std.sim.SimClock, std.sys.SimFs, OnCable, Plug.Test, std.sys.Random.Fixed } {
         try {
             std.sim.ClockCtrl.set_wall_base(START.ns)
             let db = pgd.Inside.open("/app.db")?

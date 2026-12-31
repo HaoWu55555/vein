@@ -1,9 +1,9 @@
 /// Tries an app together with its database: every order of its requests, power cuts, lost connections and time that passes.
 Package {
     name: "rehearse"
-    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
     deps: [
-        Dep { name: "pgd", source: .Git { url: "https://github.com/HaoWu55555/blood-pg.git", rev: "1d33d6c276e49e583db14fe14c056443a3c0f4ba", path: "pgd" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio, .Tty], allow_ffi: true }
+        Dep { name: "pgd", source: .Git { url: "https://github.com/HaoWu55555/blood-pg.git", rev: "65ae024c6eb41e7848333e21612f43c4ca1b023c", path: "pgd" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty], allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
 }
