@@ -5,7 +5,8 @@
 // It runs the random checks of live/ on SQLite and, with POSTGRES (see checks/live.sh), on servers of its own, and the laws of
 // the values. JOBS (4) run side by side, and new ones start for MINUTES (8). What fails is saved at once and its seed is run
 // again. If it fails again, it goes to the bug it belongs to: bugs/KEY has bug.txt, the smallest example, and seen.txt, a line
-// for each time. `once` holds what did not fail again. The exit code is 1 only for a bug that is new.
+// for each time. `once` holds what did not fail again. The exit code is 1 only for a bug that is new, and 2 if the hunt itself
+// could not run: that is no bug, and nothing is filed.
 // The round is stopped with SIGTERM when the machine is wanted; what was not done by then is done in the next round.
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -66,6 +67,8 @@ async function run(name: string, seed: number, count: number, port: number): Pro
   const p = start(testers[name]!.command(seed, count, port), 'pipe')
   let late = false; const timer = setTimeout(() => { late = true; p.kill('SIGKILL') }, LONGEST)
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]); clearTimeout(timer)
+  // `blood test` ends with 1 if a law is broken, and with 2 if it could not run any.
+  if (name === 'values' && code === 2 && !stopping) { console.log(`The hunt cannot run: \`blood test\` refused\n${out}${err}`); await clean(); process.exit(2) }
   return code === 0 ? null : `${out}${err}\n${late ? `not done after ${LONGEST / 60000} minutes` : `ended with ${p.signalCode ?? code}`}\n`
 }
 
@@ -127,14 +130,14 @@ async function guilty(name: string, seed: number, count: number, said: string, p
 
 function build() {
   if (POSTGRES && !existsSync(join(POSTGRES, 'ready'))) { console.log('POSTGRES has no folder `ready`: see checks/live.sh'); process.exit(2) }
+  const blood = (...args: string[]) => { const r = Bun.spawnSync(['blood', ...args]); if (r.exitCode !== 0) { console.log(`blood ${args.join(' ')} failed\n${r.stdout}${r.stderr}`); process.exit(2) } }
+  // `blood test --frozen` wants that all was read before. In every round, as Blood's cache and store can be gone while build/ is still there.
+  blood('pkg', 'fetch'); blood('check')
   mkdirSync('build', { recursive: true }); const mark = 'build/hunted'
   const changed = Bun.spawnSync(['git', 'status', '--porcelain']).stdout.length > 0
-  if (!changed && read(mark) === commit) return
+  if (!changed && read(mark) === commit && existsSync('build/live')) return
   rmSync(mark, { force: true })
-  // `blood test --frozen` wants that all was read before.
-  for (const args of [['pkg', 'fetch'], ['check'], ['build', 'live.main', '--release', '-o', 'build/live']]) {
-    const r = Bun.spawnSync(['blood', ...args]); if (r.exitCode !== 0) { console.log(`blood ${args.join(' ')} failed\n${r.stdout}${r.stderr}`); process.exit(2) }
-  }
+  blood('build', 'live.main', '--release', '-o', 'build/live')
   if (!changed) writeFileSync(mark, commit)
 }
 
