@@ -81,12 +81,12 @@ impl vein.Element for Decimal {
 }
 
 /// The exact sum of a group, also of whole numbers: `vein.pg.sum_exact(g) { move p => p.price }`.
-pub fn sum_exact<S: vein.Cols, T: vein.Number>(g: vein.Group<S>, f: (move S) -> vein.Expr<T>) -> vein.Expr<Decimal> {
+pub fn sum_exact<S: vein.Cols + std.Storable, T: vein.Number>(g: vein.Group<S>, f: (move S) -> vein.Expr<T>) -> vein.Expr<Decimal> {
     vein"CAST(SUM(${g.each(f)}) AS NUMERIC)".typed<Decimal>().only_postgres()
 }
 
 /// The exact sum of all rows, missing when there are none: `vein.pg.total_exact(t) { move p => p.price }`.
-pub fn total_exact<S: vein.Cols, T: vein.Number>(t: vein.Total<S>, f: (move S) -> vein.Expr<T>) -> vein.Expr<Option<Decimal>> {
+pub fn total_exact<S: vein.Cols + std.Storable, T: vein.Number>(t: vein.Total<S>, f: (move S) -> vein.Expr<T>) -> vein.Expr<Option<Decimal>> {
     vein"CAST(SUM(${t.each(f)}) AS NUMERIC)".typed<Option<Decimal>>().only_postgres()
 }
 

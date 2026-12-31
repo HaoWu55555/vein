@@ -132,10 +132,10 @@ pub fn Change.returning<S: Cols, R>(c: Change<S>, f: S -> Picked<R>) -> Query<R>
 }
 
 /// As `returning`, with one value for each row.
-pub fn Change.returning_only<S: Cols, T>(c: Change<S>, f: (move S) -> Expr<T>) -> Query<T> {
+pub fn Change.returning_only<S: Cols + std.Storable, T>(c: Change<S>, f: (move S) -> Expr<T>) -> Query<T> {
     let all = change_pieces(c)
     text(mut all, " RETURNING ")
-    add_all(mut all, bound(f(move S.at(ONE)).pieces, f(move S.at(TWO)).pieces))
+    add_all(mut all, bound(f(move Cols.at<S>(ONE)).pieces, f(move Cols.at<S>(TWO)).pieces))
     change_query<S, T>(c, move all, .Returning)
 }
 
@@ -149,7 +149,7 @@ pub fn Insert.done<S>(i: Insert<S>) -> Query<Done> { i.change.done() }
 pub fn Insert.returning<S: Cols, R>(i: Insert<S>, f: S -> Picked<R>) -> Query<R> { i.change.returning(f) }
 
 /// As `returning`, with one value for each row: `.returning_only { move p => p.id }`.
-pub fn Insert.returning_only<S: Cols, T>(i: Insert<S>, f: (move S) -> Expr<T>) -> Query<T> { i.change.returning_only(f) }
+pub fn Insert.returning_only<S: Cols + std.Storable, T>(i: Insert<S>, f: (move S) -> Expr<T>) -> Query<T> { i.change.returning_only(f) }
 
 /// How many parameters one statement may have on both databases.
 priv const MOST: u64 = 32000
@@ -182,16 +182,16 @@ pub fn Insert.or_ignore<S>(move i: Insert<S>) -> Insert<S> {
 
 /// Where a row with the same `key` is there already, changes that one instead. `key` is a column, or two or three of them,
 /// that must be unique in the table. `set` gets the row that is there, and the new one that could not be inserted.
-pub fn Insert.or_update<S: Cols, K: Keys>(move i: Insert<S>, key: (move S) -> K, set: (S, S) -> Vec<Assign>) -> Insert<S> {
+pub fn Insert.or_update<S: Cols + std.Storable, K: Keys>(move i: Insert<S>, key: (move S) -> K, set: (S, S) -> Vec<Assign>) -> Insert<S> {
     let all: Vec<Piece> = [.Text(" ON CONFLICT (")]
-    let a = key(move S.at(ONE)).list()
-    let b = key(move S.at(TWO)).list()
+    let a = key(move Cols.at<S>(ONE)).list()
+    let b = key(move Cols.at<S>(TWO)).list()
     for n in 0..a.len() {
         if n > 0 { text(mut all, ", ") }
         all.push(bare(bound(a[n].pieces, b[n].pieces)))
     }
     text(mut all, ") DO UPDATE")
-    add_sets(mut all, bound_sets(set(S.at(ONE), S.at(NEW)), set(S.at(TWO), S.at(NEW))))
+    add_sets(mut all, bound_sets(set(Cols.at<S>(ONE), Cols.at<S>(NEW)), set(Cols.at<S>(TWO), Cols.at<S>(NEW))))
     i.change.conflict = all
     i
 }

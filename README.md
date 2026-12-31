@@ -104,8 +104,7 @@ function of your own.
 ## Only on PostgreSQL
 
 All that `vein` has works on both databases. What only PostgreSQL can do is in a package of its own, `vein.pg`: a program that
-takes only `vein` cannot use any of it by mistake. (Blood 0.0.23 does not check this between members of one workspace.) Where such a
-query does reach SQLite, it fails with `Usage`.
+takes only `vein` cannot use any of it by mistake. Where such a query does reach SQLite, it fails with `Usage`.
 
 | | |
 |---|---|
@@ -167,7 +166,7 @@ inserts from a query, arrays of more than one dimension, a schema before the nam
 
 ## Checks
 
-`./check.sh` runs everything here, and `BLOOD_PG=/path/to/pgd ./check.sh` also on blood-pg. It needs Blood 0.0.23 and Node.
+`./check.sh` runs everything here, and `BLOOD_PG=/path/to/pgd ./check.sh` also on blood-pg. It needs Blood 0.0.26 and Node.
 `checks/on-5950x.sh` runs the live checks on PostgreSQL 17.5.
 
 | | |

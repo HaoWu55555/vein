@@ -1,6 +1,6 @@
 Workspace {
     members: ["vein", "pg", "live", "example", "notes"]
-    toolchain: "0.0.23"
+    toolchain: "0.0.26"
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
         // Only the program that tests on PostgreSQL has these.

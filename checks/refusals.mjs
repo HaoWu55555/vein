@@ -70,8 +70,7 @@ cases.forEach(([name, , want], i) => {
   say(want.test(mine), name, mine || 'accepted, or not reported:\n' + all)
 })
 for (const [name, text, want] of alone) { p.write(tables + text + '\n'); const r = p.run('check'); say(r.code != 0 && want.test(r.text), name, r.text || 'accepted') }
-// What only PostgreSQL has is not there for a program that takes only vein. (In one workspace with vein.pg, Blood 0.0.23 lets
-// every member use it, whatever its manifest says.)
+// What only PostgreSQL has is not there for a program that takes only vein.
 const without = project(tables + '@derive(vein.Table) pub struct Bill { pub id: i64, pub total: vein.pg.Decimal }\n', false).run('check')
 say(without.code != 0 && /vein\.pg/.test(without.text), 'vein.pg in a program that takes only vein', without.text || 'accepted')
 console.log(bad ? `${bad} of ${cases.length + alone.length + 3} not as expected` : `all ${cases.length + alone.length + 1} wrong programs refused, each for its reason`)

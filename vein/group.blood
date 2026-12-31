@@ -39,41 +39,41 @@ priv fn call<T, O>(before: str, e: Expr<T>, after: str) -> Expr<O> {
 
 /// Something of each row of the group, for an aggregate function that you write yourself:
 /// `vein"bool_or(${g.each { move p => p.done }})".typed<bool>()`. It has no meaning outside one.
-pub fn Group.each<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { f(move S.at(g.base)) }
+pub fn Group.each<S: Cols + std.Storable, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { f(move Cols.at<S>(g.base)) }
 /// How many rows the group has.
 pub fn Group.count<S>(g: Group<S>) -> Expr<i64> { atom<i64>(.Text("COUNT(*)")) }
 /// In how many rows a column is not missing.
-pub fn Group.count_of<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<Option<T>>) -> Expr<i64> { call<Option<T>, i64>("COUNT(", f(move S.at(g.base)), ")") }
+pub fn Group.count_of<S: Cols + std.Storable, T>(g: Group<S>, f: (move S) -> Expr<Option<T>>) -> Expr<i64> { call<Option<T>, i64>("COUNT(", f(move Cols.at<S>(g.base)), ")") }
 /// How many different values there are.
-pub fn Group.count_distinct<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("COUNT(DISTINCT ", f(move S.at(g.base)), ")") }
+pub fn Group.count_distinct<S: Cols + std.Storable, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("COUNT(DISTINCT ", f(move Cols.at<S>(g.base)), ")") }
 /// The sum of whole numbers.
-pub fn Group.sum<S: Cols, T: Whole>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("CAST(SUM(", f(move S.at(g.base)), ") AS BIGINT)") }
+pub fn Group.sum<S: Cols + std.Storable, T: Whole>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("CAST(SUM(", f(move Cols.at<S>(g.base)), ") AS BIGINT)") }
 /// The sum of any numbers, as a float.
-pub fn Group.sum_real<S: Cols, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<f64> { call<T, f64>("CAST(SUM(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
+pub fn Group.sum_real<S: Cols + std.Storable, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<f64> { call<T, f64>("CAST(SUM(", f(move Cols.at<S>(g.base)), ") AS DOUBLE PRECISION)") }
 /// The mean.
-pub fn Group.avg<S: Cols, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<f64> { call<T, f64>("CAST(AVG(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
+pub fn Group.avg<S: Cols + std.Storable, T: Number>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<f64> { call<T, f64>("CAST(AVG(", f(move Cols.at<S>(g.base)), ") AS DOUBLE PRECISION)") }
 /// The smallest value. Of a column that may be missing, the smallest that is not.
-pub fn Group.min<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { call<T, T>("MIN(", f(move S.at(g.base)), ")") }
+pub fn Group.min<S: Cols + std.Storable, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { call<T, T>("MIN(", f(move Cols.at<S>(g.base)), ")") }
 /// The largest value. Of a column that may be missing, the largest that is not.
-pub fn Group.max<S: Cols, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { call<T, T>("MAX(", f(move S.at(g.base)), ")") }
+pub fn Group.max<S: Cols + std.Storable, T>(g: Group<S>, f: (move S) -> Expr<T>) -> Expr<T> { call<T, T>("MAX(", f(move Cols.at<S>(g.base)), ")") }
 
 /// Something of each row of the query, for an aggregate function that you write yourself:
 /// `vein"bool_or(${g.each { move p => p.done }})".typed<bool>()`. It has no meaning outside one.
-pub fn Total.each<S: Cols, T>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<T> { f(move S.at(g.base)) }
+pub fn Total.each<S: Cols + std.Storable, T>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<T> { f(move Cols.at<S>(g.base)) }
 /// How many rows there are.
 pub fn Total.count<S>(g: Total<S>) -> Expr<i64> { atom<i64>(.Text("COUNT(*)")) }
 /// How many different values there are.
-pub fn Total.count_distinct<S: Cols, T>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("COUNT(DISTINCT ", f(move S.at(g.base)), ")") }
+pub fn Total.count_distinct<S: Cols + std.Storable, T>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<i64> { call<T, i64>("COUNT(DISTINCT ", f(move Cols.at<S>(g.base)), ")") }
 /// The sum of whole numbers.
-pub fn Total.sum<S: Cols, T: Whole>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<i64>> { call<T, Option<i64>>("CAST(SUM(", f(move S.at(g.base)), ") AS BIGINT)") }
+pub fn Total.sum<S: Cols + std.Storable, T: Whole>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<i64>> { call<T, Option<i64>>("CAST(SUM(", f(move Cols.at<S>(g.base)), ") AS BIGINT)") }
 /// The sum of any numbers, as a float.
-pub fn Total.sum_real<S: Cols, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<f64>> { call<T, Option<f64>>("CAST(SUM(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
+pub fn Total.sum_real<S: Cols + std.Storable, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<f64>> { call<T, Option<f64>>("CAST(SUM(", f(move Cols.at<S>(g.base)), ") AS DOUBLE PRECISION)") }
 /// The mean.
-pub fn Total.avg<S: Cols, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<f64>> { call<T, Option<f64>>("CAST(AVG(", f(move S.at(g.base)), ") AS DOUBLE PRECISION)") }
+pub fn Total.avg<S: Cols + std.Storable, T: Number>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<f64>> { call<T, Option<f64>>("CAST(AVG(", f(move Cols.at<S>(g.base)), ") AS DOUBLE PRECISION)") }
 /// The smallest value.
-pub fn Total.min<S: Cols, T: Plain>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { call<T, Option<T>>("MIN(", f(move S.at(g.base)), ")") }
+pub fn Total.min<S: Cols + std.Storable, T: Plain>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { call<T, Option<T>>("MIN(", f(move Cols.at<S>(g.base)), ")") }
 /// The largest value.
-pub fn Total.max<S: Cols, T: Plain>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { call<T, Option<T>>("MAX(", f(move S.at(g.base)), ")") }
+pub fn Total.max<S: Cols + std.Storable, T: Plain>(g: Total<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { call<T, Option<T>>("MAX(", f(move Cols.at<S>(g.base)), ")") }
 
 /// One row for all rows together, also when there are none.
 pub fn Select.total<S: Cols, R>(q: Select<S>, f: Total<S> -> Picked<R>) -> Query<R> {
@@ -83,10 +83,10 @@ pub fn Select.total<S: Cols, R>(q: Select<S>, f: Total<S> -> Picked<R>) -> Query
 }
 
 /// Groups of the rows for which `f` gives the same.
-pub fn Select.group<S: Cols, K: Keys>(move q: Select<S>, f: (move S) -> K) -> Grouped<K, S> {
+pub fn Select.group<S: Cols + std.Storable, K: Keys>(move q: Select<S>, f: (move S) -> K) -> Grouped<K, S> {
     let from_ = open(move q)
     from_.order = []
-    Grouped<K, S> { q: from_, one: f(move S.at(ONE)), two: f(move S.at(TWO)), having: [], order: [] }
+    Grouped<K, S> { q: from_, one: f(move Cols.at<S>(ONE)), two: f(move Cols.at<S>(TWO)), having: [], order: [] }
 }
 
 /// Only the groups for which `f` holds.

@@ -59,10 +59,10 @@ impl<S: Cols> Cols for Maybe<S> {
 }
 
 /// One of the columns, missing where there is no row: `x.1.get { move t => t.name }`.
-pub fn Maybe.get<S: Cols, T>(m: Maybe<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { f(move S.at(m.base)).maybe() }
+pub fn Maybe.get<S: Cols + std.Storable, T>(m: Maybe<S>, f: (move S) -> Expr<T>) -> Expr<Option<T>> { f(move Cols.at<S>(m.base)).maybe() }
 
 /// The same for a column that can be missing in a row too. Whether the row or the value is missing makes no difference.
-pub fn Maybe.flat<S: Cols, T>(m: Maybe<S>, f: (move S) -> Expr<Option<T>>) -> Expr<Option<T>> { f(move S.at(m.base)) }
+pub fn Maybe.flat<S: Cols + std.Storable, T>(m: Maybe<S>, f: (move S) -> Expr<Option<T>>) -> Expr<Option<T>> { f(move Cols.at<S>(m.base)) }
 
 /// Where rows come from.
 priv enum Origin {
@@ -366,8 +366,8 @@ pub fn Select.map<S: Cols, R>(q: Select<S>, f: S -> Picked<R>) -> Query<R> {
 }
 
 /// One value for each row: `Pet.all().only { move t => t.owner_id }`.
-pub fn Select.only<S: Cols, T>(q: Select<S>, f: (move S) -> Expr<T>) -> Query<T> {
-    result<S, T>(q, [bound(f(move S.at(ONE)).pieces, f(move S.at(TWO)).pieces)], ["value"], [], q.order)
+pub fn Select.only<S: Cols + std.Storable, T>(q: Select<S>, f: (move S) -> Expr<T>) -> Query<T> {
+    result<S, T>(q, [bound(f(move Cols.at<S>(ONE)).pieces, f(move Cols.at<S>(TWO)).pieces)], ["value"], [], q.order)
 }
 
 /// A result with one value, for `map`: `vein.one(g.count())`.
