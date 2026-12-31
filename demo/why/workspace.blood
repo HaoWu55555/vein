@@ -1,7 +1,7 @@
 // A workspace of its own: it needs http, and blood-pg only as a server that runs.
 Workspace {
     members: ["app"]
-    toolchain: "0.0.23"
+    toolchain: "0.0.26"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
